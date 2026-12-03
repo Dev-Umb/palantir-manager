@@ -144,7 +144,7 @@ export default function Form({ draft = null, source = null, types = [], users = 
                         {Array.from(item.description).length > 20 && <p role="alert">原费用说明超过20字，请确认并缩短后提交；原内容尚未修改。</p>}
                         {item.attachments.map(file => <div className="oa-file" key={file.id}><a href={file.url || file.preview_url} target="_blank" rel="noreferrer">{file.name}</a><button type="button" aria-label={`移除 ${file.name}`} onClick={() => changeItem(index, 'attachments', item.attachments.filter(a => a.id !== file.id))}>移除</button></div>)}
                         <label className="oa-upload">上传附件 {index + 1}<input type="file" accept="application/pdf,image/jpeg,image/png" disabled={item.attachments.length >= 10} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; upload(index, file); }} /></label>
-                        <p>支持 PDF、JPG、PNG，单个不超过20MB，每项最多10个。</p>
+                        <p>支持 PDF、JPG、PNG，单个不超过100MB，每项最多10个。</p>
                     </article>)}
                     <button type="button" disabled={values.items.length >= 50} onClick={() => change({ ...values, items: [...values.items, emptyItem()] })}>＋ 添加费用</button>
                 </section>

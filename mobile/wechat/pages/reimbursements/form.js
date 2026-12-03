@@ -29,8 +29,8 @@ Page({data:{expenseGroups:[],showExpenseDetails:true,attachmentCards:[],title:''
  async uploadAttachments(files){
   if(this.pending || this.data.busy || this.batchEvidence)return;
   this.localFiles=this.localFiles||[];
-  const valid=files.filter(f=>f.size<=20*1024*1024 && /\.(pdf|jpe?g|png)$/i.test(f.name));
-  if(valid.length!==files.length){this.setData({error:'请选择 20 MB 以内的 PDF、JPG、PNG 文件'});return;}
+  const valid=files.filter(f=>f.size<=100*1024*1024 && /\.(pdf|jpe?g|png)$/i.test(f.name));
+  if(valid.length!==files.length){this.setData({error:'请选择 100 MB 以内的 PDF、JPG、PNG 文件'});return;}
   const existing=new Set(this.localFiles.map(f=>f.path));
   const added=valid.filter(f=>!existing.has(f.path)).map(f=>({...f,localKey:oa.uuid()}));
   if(!this.data.batchId && (this.data.items[0]?.attachments.length||0)+added.length>10){this.setData({error:'每项费用最多10份附件，请新增费用后上传'});return;}
@@ -65,7 +65,7 @@ Page({data:{expenseGroups:[],showExpenseDetails:true,attachmentCards:[],title:''
  choose(e){if(this.pending || this.data.uploading)return;const i=Number(e.currentTarget.dataset.i);wx.showActionSheet({itemList:['拍照或相册','聊天中的 PDF 文件','聊天中的图片'],success:r=>{if(r.tapIndex===0)wx.chooseMedia({count:1,mediaType:['image'],success:r=>{const f=r.tempFiles[0];this.upload(i,{path:f.tempFilePath,name:f.tempFilePath.split('/').pop(),size:f.size});}});else wx.chooseMessageFile({count:1,...(r.tapIndex===1?{type:'file',extension:['pdf']}:{type:'image'}),success:r=>this.upload(i,r.tempFiles[0])});}});},
  async upload(i,file){
   if(this.ready===false || this.data.uploading || this.data.busy || this.pending)return;
-  if(file.size>20*1024*1024 || !/\.(pdf|jpe?g|png)$/i.test(file.name)){this.setData({error:'请选择 20 MB 以内的 PDF、JPG 或 PNG'});return;}
+  if(file.size>100*1024*1024 || !/\.(pdf|jpe?g|png)$/i.test(file.name)){this.setData({error:'请选择 100 MB 以内的 PDF、JPG 或 PNG'});return;}
   const epoch=api.epoch();let row=this.data.items[i];if(!row)return;
   const retry=row.failed.some(f=>f.path===file.path);
   if(!retry && !this.data.batchId && row.attachments.length>=10){this.setData({error:'每项费用最多10份附件'});return;}

@@ -6,6 +6,15 @@ use PHPUnit\Framework\TestCase;
 
 class BusinessUploadRouteConfigurationTest extends TestCase
 {
+    public function test_reimbursement_upload_accepts_one_hundred_mib_with_multipart_overhead(): void
+    {
+        $configuration = file_get_contents(__DIR__.'/../../deploy/nginx/palantir-business-uploads.conf');
+        $this->assertSame(1, preg_match('~location = /reimbursements/uploads \{([^}]+)\}~', $configuration, $matches));
+        $this->assertStringContainsString('client_max_body_size 101m;', $matches[1]);
+        $this->assertStringContainsString('upload_max_filesize=100M', $matches[1]);
+        $this->assertStringContainsString('post_max_size=101M', $matches[1]);
+    }
+
     public function test_numeric_creation_and_uuid_updates_receive_business_upload_limits_only(): void
     {
         $configuration = file_get_contents(__DIR__.'/../../deploy/nginx/palantir-business-uploads.conf');
