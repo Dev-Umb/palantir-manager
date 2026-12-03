@@ -13,6 +13,7 @@ const reimbursementStatuses = {
   'pending': '审批中',
   'approved': '审批通过',
   'rejected': '已驳回',
+  'withdrawn': '已撤回',
 };
 int? reimbursementCents(String value) {
   if (!RegExp(r'^(?:0|[1-9]\d{0,6})(\.\d{1,2})?$').hasMatch(value)) return null;
@@ -583,7 +584,7 @@ class _ReimbursementDetailState extends State<ReimbursementDetail> {
                             ? '已通过'
                             : i == r['node_index']
                             ? reimbursementStatuses[r['status']]
-                            : '待处理'}\n${maps(r['decisions']).where((d) => d['node'] == i).map((d) => '${d['name']}：${d['decision'] == 'approve' ? '同意' : '驳回'} ${d['note']}').join('\n')}',
+                            : r['status'] == 'withdrawn' ? '未执行' : '待处理'}\n${maps(r['decisions']).where((d) => d['node'] == i).map((d) => '${d['name']}：${d['decision'] == 'approve' ? '同意' : '驳回'} ${d['note']}').join('\n')}',
                       ),
                     ),
                 ],

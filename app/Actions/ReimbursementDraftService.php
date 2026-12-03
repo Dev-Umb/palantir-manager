@@ -25,7 +25,7 @@ class ReimbursementDraftService
         if (! empty($payload['reimbursement_id'])) {
             $parent = Reimbursement::findOrFail($payload['reimbursement_id']);
             abort_unless($parent->user_id === $actor->id, 403);
-            abort_unless(ReimbursementVersion::where('reimbursement_id', $parent->id)->where('number', $parent->latest_version)->where('number', $payload['expected_version'])->where('status', 'rejected')->exists(), 409, '此申请已变化，不能继续修改重提。');
+            abort_unless(ReimbursementVersion::where('reimbursement_id', $parent->id)->where('number', $parent->latest_version)->where('number', $payload['expected_version'])->whereIn('status', ['rejected', 'withdrawn'])->exists(), 409, '此申请已变化，不能继续修改重提。');
         }
     }
 

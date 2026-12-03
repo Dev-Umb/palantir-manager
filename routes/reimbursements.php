@@ -37,6 +37,7 @@ Route::middleware(['auth', 'reimbursement-access'])->prefix('reimbursements')->n
     Route::get('/notices', [ReimbursementController::class, 'notices'])->name('notices');
     Route::patch('/notices/{notice}/read', [ReimbursementController::class, 'readNotice'])->name('notices.read');
     Route::get('/versions/{version}', [ReimbursementController::class, 'show'])->name('show');
+    Route::post('/versions/{version}/withdraw', [ReimbursementController::class, 'withdraw'])->middleware('throttle:30,1')->name('withdraw');
     Route::post('/versions/{version}/decision', [ReimbursementController::class, 'decide'])->name('decide');
     Route::get('/versions/{version}/invoices.zip', [ReimbursementController::class, 'zip'])->name('zip');
     Route::get('/versions/{version}/files/{upload}', [ReimbursementController::class, 'file'])->name('file');

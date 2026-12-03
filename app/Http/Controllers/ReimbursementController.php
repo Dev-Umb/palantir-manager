@@ -42,7 +42,7 @@ class ReimbursementController extends Controller
 
     public function index(Request $request): JsonResponse|Response
     {
-        $filters = $request->validate(['scope' => ['nullable', Rule::in(['mine', 'review', 'cc', 'all'])], 'owner' => ['nullable', 'string', 'max:120'], 'type' => ['nullable', 'string', 'max:32'], 'status' => ['nullable', Rule::in(['pending', 'approved', 'rejected'])], 'from' => ['nullable', 'date_format:Y-m-d'], 'to' => ['nullable', 'date_format:Y-m-d', ...($request->filled('from') ? ['after_or_equal:from'] : [])]]);
+        $filters = $request->validate(['scope' => ['nullable', Rule::in(['mine', 'review', 'cc', 'all'])], 'owner' => ['nullable', 'string', 'max:120'], 'type' => ['nullable', 'string', 'max:32'], 'status' => ['nullable', Rule::in(['pending', 'approved', 'rejected', 'withdrawn'])], 'from' => ['nullable', 'date_format:Y-m-d'], 'to' => ['nullable', 'date_format:Y-m-d', ...($request->filled('from') ? ['after_or_equal:from'] : [])]]);
         $approvalUi = $request->user()->isCashier() || $request->user()->roles()->where('name', 'admin')->exists();
         $web = ! $request->expectsJson() || $request->header('X-Inertia');
         $workspace = $approvalUi && ($request->query('workspace') === 'approval' || in_array($filters['scope'] ?? '', ['all', 'review'], true)) ? 'approval' : 'application';
@@ -92,7 +92,7 @@ class ReimbursementController extends Controller
             $version = ReimbursementVersion::findOrFail($data['version']);
             $this->service->authorizeVersion($request->user(), $version);
             $source = $this->service->present($request->user(), $version);
-            abort_unless($source['can_resubmit'], 409, '仅本人当前已驳回的申请可修改重提。');
+            abort_unless($source['can_resubmit'], 409, '仅本人当前已驳回或已撤回的申请可修改重提。');
         }
 
         return Inertia::render('Reimbursements/Form', ['draft' => $draft, 'source' => $source, ...$this->options($request)->getData(true)]);
@@ -136,6 +136,14 @@ class ReimbursementController extends Controller
         $version = $this->service->submit($request->user(), $request->validated(), $request->session()->get('wechat_binding.version'));
 
         return response()->json(['record' => $this->service->present($request->user(), $version)], 201);
+    }
+
+    public function withdraw(Request $request, ReimbursementVersion $version): JsonResponse
+    {
+        $this->service->authorizeVersion($request->user(), $version);
+        $version = $this->service->withdraw($request->user(), $version);
+
+        return response()->json(['record' => $this->service->present($request->user(), $version)]);
     }
 
     public function decide(Request $request, ReimbursementVersion $version): JsonResponse

@@ -62,3 +62,12 @@ test('approval cards foreground applicant and amount while preserving ordinary c
  for(const capability of ['draft-source','draft-unread-dot','catchtap="deleteDraft"','record-amount','继续编辑'])assert.ok(ordinary.includes(capability),capability);
  assert.doesNotMatch(approval,/bindtap="decide"/);
 });
+
+test('initiator can cancel confirmation or withdraw and edit the returned version',async()=>{
+ const h=setup();h.role([]);h.record.can_withdraw=true;await h.p.refresh();
+ h.wx.showModal=o=>o.success({confirm:false});
+ await h.p.withdraw();assert.equal(h.calls.some(c=>c.method==='POST'),false);
+ h.wx.showModal=o=>o.success({confirm:true});
+ h.api.request=async(url,method)=>{assert.equal(url,'/reimbursements/versions/7/withdraw');assert.equal(method,'POST');return {record:{...h.record,status:'withdrawn',can_withdraw:false,can_decide:false,can_resubmit:true}};};
+ await h.p.withdraw();assert.equal(h.p.data.record.state,'已撤回');assert.equal(h.p.data.record.can_resubmit,true);assert.equal(h.p.data.canApprove,false);
+});
