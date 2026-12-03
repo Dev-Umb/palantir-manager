@@ -55,7 +55,7 @@ class ReimbursementBatchController extends Controller
     public function reserve(Request $request, ReimbursementBatch $batch): JsonResponse
     {
         $this->access($request, $batch);
-        $data = $request->validate(['id' => ['required', 'uuid'], 'name' => ['required', 'string', 'max:200', 'regex:/\.(pdf|jpe?g|png)$/i'], 'size' => ['required', 'integer', 'min:1', 'max:20971520'], 'mime' => ['required', Rule::in(['application/pdf', 'image/jpeg', 'image/png'])]]);
+        $data = $request->validate(['id' => ['required', 'uuid'], 'name' => ['required', 'string', 'max:200', 'regex:/\.(pdf|jpe?g|png)$/i'], 'size' => ['required', 'integer', 'min:1', 'max:104857600'], 'mime' => ['required', Rule::in(['application/pdf', 'image/jpeg', 'image/png'])]]);
         $file = $this->service->reserve($batch, $data);
         if ($file->status !== 'uploading') {
             return response()->json(['file_id' => $file->id, 'confirmed' => true]);

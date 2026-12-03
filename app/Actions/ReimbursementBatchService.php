@@ -59,13 +59,16 @@ class ReimbursementBatchService
             $stream = $disk->readStream($file->object_key);
             abort_unless(is_resource($stream), 422);
             try {
-                $bytes = stream_get_contents($stream, 20971521);
+                $header = fread($stream, 8192);
+                abort_unless(is_string($header) && (new \finfo(FILEINFO_MIME_TYPE))->buffer($header) === $file->mime, 422, '文件格式不符。');
+                $digest = hash_init('sha256');
+                hash_update($digest, $header);
+                $remaining = hash_update_stream($digest, $stream, $file->size - strlen($header) + 1);
+                abort_unless(strlen($header) + $remaining === $file->size, 422, '文件大小不符。');
+                $hash = hash_final($digest);
             } finally {
                 fclose($stream);
             }
-            abort_unless(is_string($bytes) && strlen($bytes) === $file->size && (new \finfo(FILEINFO_MIME_TYPE))->buffer($bytes) === $file->mime, 422, '文件内容、格式或大小不符。');
-            $hash = hash('sha256', $bytes);
-            unset($bytes);
             $stored = StoredAttachment::create(['logical_path' => $file->object_key, 'disk' => $file->disk, 'object_key' => $file->object_key, 'original_name' => $file->name, 'mime_type' => $file->mime, 'size' => $file->size, 'sha256' => $hash, 'status' => StoredAttachment::STATUS_ATTACHED]);
             $upload = ReimbursementUpload::create(['user_id' => $batch->user_id, 'stored_attachment_id' => $stored->id]);
             $file->update(['status' => 'uploaded', 'sha256' => $hash, 'upload_id' => $upload->id, 'issues' => []]);

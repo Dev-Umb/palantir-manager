@@ -254,7 +254,7 @@ class ReimbursementController extends Controller
     private function storeUpload(Request $request): JsonResponse
     {
         abort_unless($request->user()->canDo('reimbursements.submit'), 403);
-        $request->validate(['file' => ['required', 'file', 'mimes:pdf,jpg,jpeg,png', 'mimetypes:application/pdf,image/jpeg,image/png', 'max:20480']]);
+        $request->validate(['file' => ['required', 'file', 'mimes:pdf,jpg,jpeg,png', 'mimetypes:application/pdf,image/jpeg,image/png', 'max:102400']]);
         $started = hrtime(true);
         $trace = (string) Str::uuid();
         $timings = [];

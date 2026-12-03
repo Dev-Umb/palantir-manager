@@ -1,0 +1,1 @@
+- [x] Align endpoint, application and mini-program limits and verify boundary tests.

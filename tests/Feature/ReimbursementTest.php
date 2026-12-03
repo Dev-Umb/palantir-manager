@@ -307,6 +307,13 @@ class ReimbursementTest extends TestCase
         $this->assertNull($legacy['items'][0]['invoice_date']);
     }
 
+    public function test_upload_accepts_100_mib_and_rejects_larger_files(): void
+    {
+        $pdf = fn (int $kb) => UploadedFile::fake()->createWithContent('invoice.pdf', "%PDF-1.4\ninvoice")->size($kb);
+        $this->actingAs($this->owner)->postJson('/reimbursements/uploads', ['file' => $pdf(102400)])->assertCreated();
+        $this->postJson('/reimbursements/uploads', ['file' => $pdf(102401)])->assertUnprocessable()->assertJsonValidationErrors('file');
+    }
+
     public function test_upload_timing_contains_only_stage_metrics_and_keeps_private_file(): void
     {
         Log::spy();
