@@ -25,7 +25,7 @@ export default function Index({ records, filters, capabilities, pending_count = 
         {workbench && <nav className="oa-tabs" aria-label="审批查看范围">{[['all', '全部报销'], ['cc', `知会我的${notice_unread_count > 0 ? `（${notice_unread_count} 未读）` : ''}`]].map(([scope, label]) => <button key={scope} aria-current={filters.scope === scope ? 'page' : undefined} onClick={() => router.get('/reimbursements', { ...form, scope, workspace: 'approval' })}>{label}</button>)}</nav>}
         {!workbench && <nav className="oa-tabs" aria-label="申请范围">{[['mine', '我的报销'], ['cc', '知会我的']].map(([scope, label]) => <button key={scope} aria-current={filters.scope === scope ? 'page' : undefined} onClick={() => router.get('/reimbursements', { scope, workspace: 'application' })}>{label}</button>)}</nav>}
         <nav className="oa-tabs" aria-label="报销状态">
-            {[['', '全部申请'], ['pending', workbench ? '待审批' : '审批中'], ['approved', '已通过'], ['rejected', '已驳回']].map(([value, label]) => <button key={value} type="button" aria-current={(filters.status || '') === value ? 'page' : undefined} onClick={() => selectStatus(value)}>{label}</button>)}
+            {[['', '全部申请'], ['pending', workbench ? '待审批' : '审批中'], ['approved', '已通过'], ['rejected', '已驳回'], ['withdrawn', '已撤回']].map(([value, label]) => <button key={value} type="button" aria-current={(filters.status || '') === value ? 'page' : undefined} onClick={() => selectStatus(value)}>{label}</button>)}
         </nav>
         <section className="oa-panel oa-list-panel" aria-label="报销申请列表">
             <form className="oa-list-filters" onSubmit={(e) => { e.preventDefault(); router.get('/reimbursements', form); }}>

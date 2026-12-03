@@ -54,6 +54,11 @@ class SendReimbursementWechatNotice implements ShouldQueue
             return;
         }
         $version = ReimbursementVersion::findOrFail($notice->version_id);
+        if ($version->status === 'withdrawn') {
+            $notice->update(['delivery_status' => 'not_required']);
+
+            return;
+        }
         if (! config('wechat.notify.enabled') || ! $client->configured()) {
             $notice->update(['delivery_status' => 'not_configured']);
 

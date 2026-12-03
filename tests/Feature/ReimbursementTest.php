@@ -510,6 +510,38 @@ class ReimbursementTest extends TestCase
         $this->assertSame($this->reviewer->id, $record['flow']['nodes'][0]['people'][0]['id']);
     }
 
+    public function test_owner_withdraws_after_partial_approval_and_resubmits_from_first_node(): void
+    {
+        $this->flow([[$this->reviewer->id], [$this->admin->id]]);
+        $input = $this->input();
+        $record = $this->submit($input);
+        $url = $record['url'].'/withdraw';
+        $this->assertTrue($record['can_withdraw']);
+        $this->actingAs($this->reviewer)->postJson($url)->assertForbidden();
+        $this->decision($this->reviewer, $record)->assertOk();
+        $this->actingAs($this->owner)->postJson($url)->assertOk()
+            ->assertJsonPath('record.status', 'withdrawn')->assertJsonPath('record.can_resubmit', true)
+            ->assertJsonPath('record.can_withdraw', false)->assertJsonPath('record.decisions.0.decision', 'approve')
+            ->assertJsonPath('record.items.0.attachments.0.id', $input['items'][0]['attachments'][0]);
+        $this->postJson($url)->assertOk();
+        $this->decision($this->admin, $record, node: 1)->assertConflict();
+        $this->assertDatabaseMissing('reimbursement_notices', ['version_id' => $record['id'], 'delivery_status' => 'pending']);
+        $next = $this->submit([...$input, 'submission_key' => (string) Str::uuid(), 'reimbursement_id' => $record['reimbursement_id'], 'expected_version' => 1]);
+        $this->assertSame(2, $next['number']);
+        $this->assertSame(0, $next['node_index']);
+        $this->assertSame([], $next['decisions']);
+        $this->postJson($url)->assertConflict();
+    }
+
+    public function test_owner_cannot_withdraw_a_completed_approval_or_rejection(): void
+    {
+        foreach (['approve', 'reject'] as $decision) {
+            $record = $this->submit($this->input());
+            $this->decision($this->reviewer, $record, $decision, note: '已核对')->assertOk();
+            $this->actingAs($this->owner)->postJson($record['url'].'/withdraw')->assertConflict();
+        }
+    }
+
     public function test_money_idempotency_upload_ownership_and_adjacent_permissions(): void
     {
         $input = $this->input();

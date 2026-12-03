@@ -121,7 +121,7 @@ class ReimbursementService
                 $request = Reimbursement::lockForUpdate()->findOrFail($data['reimbursement_id']);
                 abort_unless($request->user_id === $actor->id, 403);
                 $previous = ReimbursementVersion::where('reimbursement_id', $request->id)->where('number', $request->latest_version)->firstOrFail();
-                abort_unless($previous->status === 'rejected' && $previous->number === (int) $data['expected_version'], 409, '仅当前已驳回的申请可修改重提。');
+                abort_unless(in_array($previous->status, ['rejected', 'withdrawn'], true) && $previous->number === (int) $data['expected_version'], 409, '仅当前已驳回或已撤回的申请可修改重提。');
             }
             $flow = $this->flowSnapshot(ReimbursementWorkflow::findOrFail(1)->definition);
             $cc = $this->participants($data['cc']);
@@ -203,6 +203,26 @@ class ReimbursementService
         return ! $actor->isCashier() && ! $actor->isTimebookOperator() && $version->status === 'pending' && ! $this->blocked($version)
             && in_array($actor->id, array_column($version->flow['nodes'][$version->node_index]['people'], 'id'), true)
             && ! collect($version->decisions)->contains(fn ($decision) => $decision['node'] === $version->node_index && $decision['user_id'] === $actor->id);
+    }
+
+    public function withdraw(User $actor, ReimbursementVersion $version): ReimbursementVersion
+    {
+        return DB::transaction(function () use ($actor, $version): ReimbursementVersion {
+            $request = Reimbursement::lockForUpdate()->findOrFail($version->reimbursement_id);
+            $version = ReimbursementVersion::lockForUpdate()->findOrFail($version->id);
+            abort_unless($request->user_id === $actor->id, 403);
+            abort_unless($request->latest_version === $version->number, 409, '此申请已有新版本。');
+            if ($version->status === 'withdrawn') {
+                return $version;
+            }
+            abort_unless($version->status === 'pending', 409, '审批已结束，无法撤回。');
+            $version->update(['status' => 'withdrawn']);
+            ReimbursementNotice::where('version_id', $version->id)->whereIn('delivery_status', ['pending', 'retry'])
+                ->update(['delivery_status' => 'not_required']);
+            $this->audit($actor, 'withdrawn', $version->id, ['node' => $version->node_index]);
+
+            return $version;
+        }, 3);
     }
 
     public function decide(User $actor, ReimbursementVersion $version, array $data): ReimbursementVersion
@@ -306,7 +326,9 @@ class ReimbursementService
         $data['owner'] = User::withTrashed()->find($version->user_id)?->only(['id', 'name']);
         $data['can_decide'] = $this->canDecide($actor, $version);
         $data['blocked'] = $this->blocked($version);
-        $data['can_resubmit'] = $actor->canDo('reimbursements.submit') && $actor->id === $version->user_id && $version->status === 'rejected' && Reimbursement::find($version->reimbursement_id)?->latest_version === $version->number;
+        $currentOwner = $actor->id === $version->user_id && Reimbursement::find($version->reimbursement_id)?->latest_version === $version->number;
+        $data['can_withdraw'] = $currentOwner && ! $actor->isCashier() && $version->status === 'pending';
+        $data['can_resubmit'] = $actor->canDo('reimbursements.submit') && $currentOwner && in_array($version->status, ['rejected', 'withdrawn'], true);
         $data['url'] = route('reimbursements.show', $version, false);
         $data['zip_url'] = route('reimbursements.zip', $version, false);
         $data['versions'] = $this->visible($actor)->where('reimbursement_id', $version->reimbursement_id)->orderByDesc('number')->get(['id', 'number'])->map(fn ($v) => ['number' => $v->number, 'url' => route('reimbursements.show', $v, false)])->all();
