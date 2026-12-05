@@ -176,3 +176,29 @@ test('manual PDF upload does not call recognition or replace entered description
  p.recognizeEvidence=()=>ai++;p.recognizeFile=()=>ai++;p.data.items[0].amount='120.00';p.data.items[0].description='邮费';
  await p.upload(0,{name:'票.pdf',path:'/test.pdf',size:20});assert.equal(ai,0);assert.equal(p.data.items.length,1);assert.equal(p.data.items[0].amount,'120.00');assert.equal(p.data.items[0].description,'邮费');assert.equal(p.data.items[0].attachments.length,1);
 });
+
+test('submission accepts a blank invoice date alongside a dated expense', async () => {
+ const requests = [];
+ const api = { onClear(){}, epoch:()=>1, request:async (url, method, payload) => {
+  requests.push(payload);
+  return {record:{id:9}};
+ }};
+ const page = load('form', api, {redirectTo(){}});
+ page.allowed = true;
+ Object.assign(page.data, {title:'出差', note:'交通费', items:['', '2026-12-01'].map((date, index) => ({
+  description:'车票', amount:'10', invoice_date:date, attachments:[{id:String(index)}], failed:[]
+ }))});
+ page.data.items[1].description = '';
+ page.data.title = '';
+ page.data.items[1].attachments = [];
+ page.data.items.forEach(item => { item.amount = ''; });
+ await page.submit();
+ assert.equal(requests.length, 0);
+ assert.equal(page.data.error, '请填写有效的报销金额');
+ page.data.items[1].amount = '13501';
+ await page.submit();
+ assert.equal(requests.length, 1);
+ assert.equal(requests[0].manual_submission, true);
+ assert.equal(requests[0].items[0].invoice_date, null);
+ assert.equal(requests[0].items[1].invoice_date, '2026-12-01');
+});

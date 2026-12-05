@@ -116,6 +116,10 @@ class ReimbursementService
                 abort_unless($draft->version_id === null && $draft->revision === (int) $data['draft_revision'], 409, '草稿已更新或已提交，请重新打开。');
                 abort_unless(($draft->payload['reimbursement_id'] ?? null) === ($data['reimbursement_id'] ?? null) && ($draft->payload['expected_version'] ?? null) === ($data['expected_version'] ?? null), 409);
             }
+            $manual = $data['manual_submission'] ?? false;
+            if ($manual && $draft?->batch_id) {
+                throw ValidationException::withMessages(['draft_id' => '请从批量报销草稿提交。']);
+            }
             $request = null;
             if (! empty($data['reimbursement_id'])) {
                 $request = Reimbursement::lockForUpdate()->findOrFail($data['reimbursement_id']);
@@ -128,10 +132,12 @@ class ReimbursementService
             $items = [];
             $allIds = [];
             app(ReimbursementEvidenceSources::class)->validate($data['items'], true);
+            ksort($data['items'], SORT_NUMERIC);
             foreach ($data['items'] as $index => $item) {
-                $parts = explode('.', (string) $item['amount']);
+                $amount = $item['amount'] ?? null;
+                $parts = explode('.', (string) $amount);
                 $cents = ((int) $parts[0] * 100) + (int) str_pad($parts[1] ?? '', 2, '0');
-                if ($cents < 1) {
+                if ($cents < 1 && (! $manual || $amount !== null)) {
                     throw ValidationException::withMessages(["items.$index.amount" => '费用金额必须大于零。']);
                 }
                 $files = [];
@@ -153,7 +159,14 @@ class ReimbursementService
                     $files[] = ['id' => $upload->id, 'name' => $stored->original_name, 'mime' => $stored->mime_type, 'size' => (int) $stored->size];
                     $allIds[] = $id;
                 }
-                $items[] = ['invoice_date' => $item['invoice_date'] ?? null, 'description' => $item['description'], 'amount' => number_format($cents / 100, 2, '.', ''), 'cents' => $cents, 'attachments' => $files, ...isset($item['evidence_source']) ? ['evidence_source' => $item['evidence_source']] : []];
+                $items[] = ['invoice_date' => $item['invoice_date'] ?? null, 'description' => $item['description'] ?? '', 'amount' => $amount === null ? null : number_format($cents / 100, 2, '.', ''), 'cents' => $amount === null ? null : $cents, 'attachments' => $files, ...isset($item['evidence_source']) ? ['evidence_source' => $item['evidence_source']] : []];
+            }
+            $totalCents = array_sum(array_column($items, 'cents'));
+            if ($manual && $totalCents < 1) {
+                throw ValidationException::withMessages(['items' => '请填写有效的报销金额。']);
+            }
+            if ($manual && $allIds === []) {
+                throw ValidationException::withMessages(['items' => '请至少上传一份报销凭证。']);
             }
             if (collect($items)->flatMap(fn ($item) => $item['attachments'])->unique('id')->sum('size') > 200 * 1024 * 1024) {
                 throw ValidationException::withMessages(['items' => '单次提交的发票合计不能超过 200 MB。']);
@@ -164,8 +177,8 @@ class ReimbursementService
                 ->where('user_id', $actor->id)->where('appid', config('wechat.appid'))->whereNotNull('openid')->value('version');
             $version = ReimbursementVersion::create([
                 'reimbursement_id' => $request->id, 'user_id' => $actor->id, 'number' => $request->latest_version,
-                'submission_key' => $data['submission_key'], 'submission_fingerprint' => $fingerprint, 'title' => $data['title'], 'type' => $data['type'], 'note' => $data['note'],
-                'items' => $items, 'total_cents' => array_sum(array_column($items, 'cents')), 'flow' => $flow, 'cc' => $cc,
+                'submission_key' => $data['submission_key'], 'submission_fingerprint' => $fingerprint, 'title' => $data['title'] ?? $data['type'], 'type' => $data['type'], 'note' => $data['note'],
+                'items' => $items, 'total_cents' => $totalCents, 'flow' => $flow, 'cc' => $cc,
                 'decisions' => [], 'node_index' => 0, 'status' => 'pending',
                 'wechat_subscribed' => $bindingVersion !== null && ($data['wechat_subscribed'] ?? false), 'wechat_binding_version' => $submissionBinding,
             ]);

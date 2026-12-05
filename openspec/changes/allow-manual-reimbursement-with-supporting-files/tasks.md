@@ -1,0 +1,4 @@
+- [x] Trace file placement and submission validation at both ends.
+- [x] Reject submissions without a positive declared total.
+- [x] Implement manual-only submission and preserve batch behavior.
+- [x] Verify six-file submission, omitted amount, declared totals and access boundaries.
