@@ -477,6 +477,35 @@ class ReimbursementTest extends TestCase
         ]);
     }
 
+    public function test_manual_submission_requires_an_amount_and_accepts_application_level_documents(): void
+    {
+        $input = $this->input();
+        $input['manual_submission'] = true;
+        unset($input['title']);
+        $uploads = [];
+        foreach (['保养费', '过路费(1)', '加油费', '客户支出', '通讯费', '住宿费'] as $name) {
+            $stored = app(BusinessFileStorage::class)->storeBytes('attachments/'.Str::uuid().'.pdf', "%PDF-1.4\n".$name, $name.'.pdf', 'application/pdf');
+            $uploads[] = ReimbursementUpload::create(['user_id' => $this->owner->id, 'stored_attachment_id' => $stored->id])->id;
+        }
+        $input['items'] = [['attachments' => $uploads], ['attachments' => []]];
+        $this->actingAs($this->owner)->postJson('/reimbursements', $input)->assertUnprocessable();
+        $input['items'][1]['amount'] = '0';
+        $this->postJson('/reimbursements', $input)->assertUnprocessable();
+        $this->assertDatabaseCount('reimbursement_versions', 0);
+        $input['items'][1]['amount'] = '13501';
+        $withoutFiles = $input;
+        $withoutFiles['items'][0]['attachments'] = [];
+        $this->postJson('/reimbursements', $withoutFiles)->assertUnprocessable();
+        $withoutNote = $input;
+        unset($withoutNote['note']);
+        $this->postJson('/reimbursements', $withoutNote)->assertUnprocessable();
+        $record = $this->submit($input);
+        $this->assertSame('pending', $record['status']);
+        $this->assertSame(1350100, $record['total_cents']);
+        $this->assertSame($uploads, array_column($record['items'][0]['attachments'], 'id'));
+        $this->assertNull($record['items'][0]['invoice_date']);
+    }
+
     private function input(?User $owner = null): array
     {
         $owner ??= $this->owner;
