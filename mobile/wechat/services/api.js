@@ -93,4 +93,12 @@ async function page(path) {
   }
 }
 function query(values) {return Object.entries(values).filter(([,v])=>v!=='' && v!==undefined).map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&');}
-module.exports = {upload:(path,filePath,fields)=>request(path,'POST',fields,false,false,filePath),request, page, session, login, wechatLogin, wechatConfigured:()=>wechatConfigured, logout, clear, query, dashboard:()=>page(dashboardPath), user:()=>user, epoch:()=>generation, onClear(fn){listeners.add(fn); return ()=>listeners.delete(fn);}};
+async function canUseChat() {
+  try {
+    const result = await request('/miniapp/session');
+    return result.aiChatEnabled === true && (result.user?.permissions || []).includes('ai.harness.view');
+  } catch {
+    return false;
+  }
+}
+module.exports = {canUseChat,upload:(path,filePath,fields)=>request(path,'POST',fields,false,false,filePath),request, page, session, login, wechatLogin, wechatConfigured:()=>wechatConfigured, logout, clear, query, dashboard:()=>page(dashboardPath), user:()=>user, epoch:()=>generation, onClear(fn){listeners.add(fn); return ()=>listeners.delete(fn);}};

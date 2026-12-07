@@ -16,6 +16,7 @@ class MiniappSessionController extends Controller
         $user = $request->user();
 
         return response()->json([
+            'aiChatEnabled' => config('wechat.miniapp_ai_chat_enabled') === true,
             'wechatConfigured' => app(WechatLogin::class)->configured(),
             'csrfToken' => $request->session()->token(),
             'version' => app(HandleInertiaRequests::class)->version($request),
