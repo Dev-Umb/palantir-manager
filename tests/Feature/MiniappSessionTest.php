@@ -15,6 +15,13 @@ class MiniappSessionTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_miniapp_chat_is_default_off_and_follows_server_configuration(): void
+    {
+        $this->getJson('/miniapp/session')->assertOk()->assertJsonPath('aiChatEnabled', false);
+        config(['wechat.miniapp_ai_chat_enabled' => true]);
+        $this->getJson('/miniapp/session')->assertOk()->assertJsonPath('aiChatEnabled', true);
+    }
+
     public function test_guest_bootstrap_and_invalid_credentials_return_private_json(): void
     {
         $this->get('/miniapp/session')->assertOk()->assertJsonPath('user', null)

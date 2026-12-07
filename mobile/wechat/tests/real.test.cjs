@@ -37,3 +37,19 @@ test('cold WeChat login carries session and CSRF when native cookie list is empt
   assert.equal(calls[1].header.Cookie, 'xsrf=x; session=fresh');
   assert.equal(calls[1].header['X-CSRF-TOKEN'], boot.csrfToken);
 });
+
+test('AI chat requires explicit enablement and existing permission on each refresh', async () => {
+  reset();
+  const user = {id: 1, permissions: ['ai.harness.view']};
+  for (const [data, expected] of [
+    [{user}, false],
+    [{user, aiChatEnabled: false}, false],
+    [{user, aiChatEnabled: true}, true],
+    [{user: boot.user, aiChatEnabled: true}, false],
+  ]) {
+    queue.push({data});
+    assert.equal(await api.canUseChat(), expected);
+  }
+  queue.push(options => options.fail({errMsg: 'offline'}));
+  assert.equal(await api.canUseChat(), false);
+});

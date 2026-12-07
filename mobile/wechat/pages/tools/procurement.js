@@ -20,5 +20,5 @@ module.exports={
  async openNotice(e){return this.act(async()=>{const r=await api.page('/procurement-hub/notices/'+encodeURIComponent(e.currentTarget.dataset.id));this.safeData({notice:row(r.notice),procurementWarnings:(r.warnings||[]).filter(w=>w!==r.notice.payload?.issues).map(value),procurementScrollTop:0});});},
  closeNotice(){this.setData({notice:null,procurementScrollTop:this.procurementListScroll||0});},
  copyProcurementSource(){const url=this.data.notice?.p.url;if(/^https?:\/\//i.test(url||''))wx.setClipboardData({data:url});else wx.showToast({title:'暂无有效原文链接',icon:'none'});},
- analyzeProcurement(){const n=this.data.notice;if(n)u.navigate('/pages/tools/tools?kind=ai&procurementId='+encodeURIComponent(n.id));}
+ analyzeProcurement(){const n=this.data.notice;if(n && this.data.canAnalyzeProcurement)u.navigate('/pages/tools/tools?kind=ai&procurementId='+encodeURIComponent(n.id));}
 };
