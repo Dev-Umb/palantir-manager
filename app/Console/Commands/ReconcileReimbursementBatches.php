@@ -7,6 +7,7 @@ use App\Jobs\NotifyReimbursementDraftsReady;
 use App\Models\ReimbursementBatch;
 use App\Models\ReimbursementBatchFile;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 
 class ReconcileReimbursementBatches extends Command
 {
@@ -16,8 +17,14 @@ class ReconcileReimbursementBatches extends Command
 
     public function handle(ReimbursementBatchService $service): int
     {
-        ReimbursementBatchFile::where('status', 'processing')->where('updated_at', '<', now()->subMinutes(20))->each(function ($f): void {
-            $f->update(['status' => 'failed', 'error' => '处理已中断，请重试。']);
+        $staleFiles = ReimbursementBatchFile::where('status', 'processing')->where('updated_at', '<', now()->subMinutes(20));
+        $queue = config('queue.connections.invoice_batches');
+        $staleFiles->clone()->select('id')->eachById(function (ReimbursementBatchFile $file) use ($staleFiles, $queue): void {
+            $jobExists = DB::connection($queue['connection'])->table($queue['table'])
+                ->where('queue', $queue['queue'])->whereLike('payload', '%'.$file->id.'%')->exists();
+            if (! $jobExists) {
+                $staleFiles->clone()->whereKey($file->id)->update(['status' => 'failed', 'error' => '处理已中断，请重试。']);
+            }
         });
         $missingPdfs = ReimbursementBatchFile::availableForDraft()->where('mime', 'application/pdf')
             ->whereIn('status', ['failed', 'recognized'])->select('batch_id');

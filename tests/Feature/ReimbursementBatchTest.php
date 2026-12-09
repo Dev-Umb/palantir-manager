@@ -120,7 +120,17 @@ class ReimbursementBatchTest extends TestCase
         $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
         $waiting = ReimbursementBatchFile::factory()->create(['batch_id' => $batch->id, 'status' => 'queued', 'updated_at' => now()->subHour()]);
         $stuck = ReimbursementBatchFile::factory()->create(['batch_id' => $batch->id, 'status' => 'processing', 'updated_at' => now()->subHour()]);
+        $retrying = ReimbursementBatchFile::factory()->create(['batch_id' => $batch->id, 'status' => 'processing', 'updated_at' => now()->subHour()]);
+        $running = ReimbursementBatchFile::factory()->create(['batch_id' => $batch->id, 'status' => 'processing', 'updated_at' => now()->subHour()]);
+        $queue = Queue::getFacadeRoot()->queue->connection('invoice_batches');
+        $queue->later(120, (new ProcessReimbursementInvoice($retrying->id))->beforeCommit());
+        $queue->push((new ProcessReimbursementInvoice($running->id))->beforeCommit());
+        $reserved = $queue->pop();
+        $this->assertNotNull($reserved);
+
         $this->artisan('reimbursements:reconcile-batches')->assertSuccessful();
+        $this->assertSame('processing', $retrying->fresh()->status);
+        $this->assertSame('processing', $running->fresh()->status);
         $this->assertSame('queued', $waiting->fresh()->status);
         $this->assertSame('failed', $stuck->fresh()->status);
         $this->assertSame('processing', $batch->fresh()->status);
