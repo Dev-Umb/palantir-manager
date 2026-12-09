@@ -54,5 +54,5 @@
 .submit-error{padding:16rpx 28rpx;color:#b54b40;background:#fff1ee;flex-shrink:0}
 
 .expense-line{margin-top:16rpx;padding-top:16rpx;border-top:1rpx solid #edf0f4}
-.oa .disclosure{margin:4rpx 0 0;text-align:left}
+.oa button.disclosure{width:100%;max-width:100%;box-sizing:border-box;margin:4rpx 0 0;text-align:left}
 .oa .invoice-actions{flex-wrap:wrap}

@@ -41,7 +41,7 @@
   <view wx:if="{{group.pending && group.pending<group.count}}" class="invoice-error">{{group.pending}} 笔待补金额</view>
   <view wx:if="{{group.reviewCount}}" class="sub">{{group.reviewCount}} 笔在上方核对</view>
   <block wx:if="{{!showExpenseDetails && group.rows.length}}">
-   <button class="text-button disclosure" data-category="{{group.description}}" bindtap="toggleGroup">费用及附件（{{group.fileCount}} 份原件） · {{group.open?'收起':'展开'}}</button>
+   <button class="text-button disclosure" data-category="{{group.description}}" bindtap="toggleGroup">{{group.open?'收起':'展开'}}{{group.visibleFileCount?' '+group.visibleFileCount+' 份附件':'费用明细'}}</button>
    <block wx:if="{{group.open}}"><block wx:for="{{group.rows}}" wx:for-item="idx" wx:key="*this"><template is="expenseRow" data="{{row:rowViews[idx],i:idx,editable:false,busy,uploading,loading,batchId}}"/></block></block>
   </block>
  </view>
