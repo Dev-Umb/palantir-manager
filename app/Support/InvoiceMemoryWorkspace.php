@@ -7,7 +7,7 @@ use RuntimeException;
 
 class InvoiceMemoryWorkspace
 {
-    public function run(callable $callback): mixed
+    public function run(callable $callback, int $bytes = 0): mixed
     {
         $root = realpath(config('reimbursements.batch_memory_path'));
         if (! $root || ! is_writable($root)) {
@@ -27,7 +27,7 @@ class InvoiceMemoryWorkspace
         $lock = null;
         $deadline = hrtime(true) + 15_000_000_000;
         do {
-            for ($i = 0; $i < 2; $i++) {
+            for ($i = 0; $i < config('reimbursements.render_slots'); $i++) {
                 $candidate = fopen($root.'/.slot-'.$i, 'c');
                 if ($candidate && flock($candidate, LOCK_EX | LOCK_NB)) {
                     $lock = $candidate;
@@ -42,22 +42,34 @@ class InvoiceMemoryWorkspace
         if (! $lock) {
             throw new RuntimeException('invoice_memory_busy');
         }
-        $directory = $root.'/job-'.Str::uuid();
         try {
-            if (! mkdir($directory, 0700)) {
-                throw new RuntimeException('invoice_memory_directory');
+            if ($bytes > 32 * 1024 * 1024) {
+                $root = storage_path('app/private/tmp-invoices');
+                if (! is_dir($root) && ! mkdir($root, 0700, true) && ! is_dir($root)) {
+                    throw new RuntimeException('invoice_private_directory');
+                }
             }
 
+            return $this->withDirectory($root, $callback);
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+    }
+
+    private function withDirectory(string $root, callable $callback): mixed
+    {
+        $directory = $root.'/job-'.Str::uuid();
+        if (! mkdir($directory, 0700)) {
+            throw new RuntimeException('invoice_memory_directory');
+        }
+        try {
             return $callback($directory);
         } finally {
-            if (is_dir($directory)) {
-                foreach (glob($directory.'/*') as $file) {
-                    if (is_file($file)) {
-                        unlink($file);
-                    }
-                }rmdir($directory);
-            }flock($lock, LOCK_UN);
-            fclose($lock);
+            foreach (glob($directory.'/*') ?: [] as $file) {
+                unlink($file);
+            }
+            rmdir($directory);
         }
     }
 }

@@ -43,7 +43,7 @@ class ProcessReimbursementInvoice implements ShouldQueue
         try {
             $upload = ReimbursementUpload::findOrFail($file->upload_id);
             $stored = StoredAttachment::findOrFail($upload->stored_attachment_id);
-            $result = $recognizer->recognize($stored, $file->result['recognition'] ?? [], skipNonEvidence: true);
+            $result = $recognizer->recognize($stored, $file->result['recognition'] ?? [], batch: true);
             if ($result['status'] === 'processing') {
                 $upload->forceFill(['evidence_status' => 'processing', 'evidence_result' => $result])->save();
                 $file->update(['result' => ['recognition' => $result]]);

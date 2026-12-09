@@ -10,6 +10,34 @@ class BatchInvoiceTextRecognition
 {
     public function __construct(private StandardInvoiceParser $parser) {}
 
+    /** @return array{number: string, date?: string}|null */
+    public static function invoiceHeader(string $text): ?array
+    {
+        $text = mb_convert_kana($text, 'as', 'UTF-8');
+        if (preg_match_all('/(?:发票|票据)号码/u', $text) !== 1
+            || ! preg_match('/(?:发票|票据)号码\s*[:：]\s*(\d{20}|\d{10}|\d{8})(?!\d)/u', $text, $number)) {
+            return null;
+        }
+        $header = ['number' => $number[1]];
+        if (preg_match_all('/开票日期/u', $text) === 1
+            && preg_match('/开票日期\s*[:：]\s*(\d{4})(?:[年\/-](\d{1,2})[月\/-](\d{1,2})日?|(\d{2})(\d{2}))(?!\d)/u', $text, $date)) {
+            $month = (int) ($date[4] ?? $date[2]);
+            $day = (int) ($date[5] ?? $date[3]);
+            if (checkdate($month, $day, (int) $date[1])) {
+                $header['date'] = sprintf('%04d-%02d-%02d', $date[1], $month, $day);
+            }
+        }
+
+        return $header;
+    }
+
+    /** @param  array{number: string, date?: string}  $header */
+    public static function matchesInvoiceHeader(array $item, array $header): bool
+    {
+        return $item['number'] === $header['number']
+            && (! isset($header['date']) || $item['invoice_date'] === $header['date']);
+    }
+
     public function local(string $text, ReimbursementEvidenceRecognition $recognizer): ?array
     {
         $text = mb_convert_kana($text, 'as', 'UTF-8');
@@ -37,7 +65,7 @@ class BatchInvoiceTextRecognition
         $types = [];
         foreach ($lines as [, $category, $item]) {
             $type = match (true) {
-                in_array($category, ['汽油', '乙醇汽油', '柴油'], true) || (str_contains($category, '成品油') && preg_match('/汽油|柴油/u', $item)) => '加油费',
+                in_array($category, ['汽油', '车用汽油', '乙醇汽油', '柴油', '车用柴油', '车用天然气', '充电服务'], true) || (str_contains($category, '成品油') && preg_match('/汽油|柴油/u', $item)) => '加油费',
                 str_contains($category, '电信服务') => '话费',
                 preg_match('/生产生活服务|经营租赁|交通运输/u', $category) && preg_match('/通行费|高速公路/u', $item) => '高速费',
                 preg_match('/运输服务|交通运输/u', $category) && preg_match('/客运|旅客运输|客票/u', $item) => '差旅交通',
@@ -60,7 +88,9 @@ class BatchInvoiceTextRecognition
     private function invoice(ReimbursementEvidenceRecognition $recognizer, string $type, string $description, string $amount, string $number, string $date): array
     {
         $candidate = ['page' => 1, 'region' => '整页', 'kind' => 'invoice', 'status' => 'issued', 'type' => $type,
-            'amount' => $amount, 'currency' => 'CNY', 'date' => $date, 'number' => $number,
+            'amount' => $amount, 'category' => match ($type) {
+                '差旅交通' => '交通费', '高速费' => '高速过路费', '话费' => '通信话费', '办公采购' => '办公打印费', default => $type,
+            }, 'currency' => 'CNY', 'date' => $date, 'number' => $number,
             'description' => $description, 'uncertain' => false, 'warnings' => []];
 
         return $this->result($recognizer->normalize(['items' => [$candidate], 'page_issues' => []], [1]), 1, 'local');
@@ -98,18 +128,35 @@ class BatchInvoiceTextRecognition
             if (! $value['items'] || $value['issues'] || collect($value['items'])->contains(fn ($item) => $item['amount'] === null)) {
                 continue;
             }
+            foreach ($value['items'] as $index => $item) {
+                $page = mb_convert_kana($pages[$item['page'] - 1], 'as', 'UTF-8');
+                if (! $this->isDeclaredWaybillValue($page, $item)) {
+                    continue;
+                }
+                $message = '识别金额来自保价或代收货款，请对照原件填写实际运费。';
+                $value['items'][$index]['amount'] = null;
+                $value['items'][$index]['original_amount'] = null;
+                $value['items'][$index]['warnings'][] = $message;
+                $value['issues'][] = ['page' => $item['page'], 'message' => $message];
+            }
             $source = mb_convert_kana(implode("\n", $pages), 'as', 'UTF-8');
             $figures = preg_replace('/[,，]/u', '', $source);
-            if (collect($value['items'])->contains(fn ($item) => ! preg_match('/(?<![0-9.])'.preg_quote($item['original_amount'], '/').'(?![0-9.])/', $figures))) {
+            if (collect($value['items'])->contains(fn ($item) => $item['original_amount'] !== null && ! preg_match('/(?<![0-9.])'.preg_quote($item['original_amount'], '/').'(?![0-9.])/', $figures))) {
                 continue;
             }
             $fields = $this->parser->parse($source)['fields'];
             if ($fields['invoice_number'] && ! in_array($fields['invoice_number'], array_column($value['items'], 'number'), true)) {
                 continue;
             }
-            $sum = collect($value['items'])->sum(fn ($item) => (int) str_replace('.', '', $item['original_amount']));
+            $sum = collect($value['items'])->sum(fn ($item) => (int) str_replace('.', '', $item['original_amount'] ?? '0'));
             if ($fields['total_cents'] !== null && $fields['total_cents'] !== $sum) {
                 continue;
+            }
+            if (count($pages) === 1 && count($value['items']) === 1) {
+                $header = self::invoiceHeader(reset($pages));
+                if ($header && ! self::matchesInvoiceHeader($value['items'][0], $header)) {
+                    continue;
+                }
             }
             $accepted[$id] = $this->result($value, count($pages), 'text');
         }
@@ -117,8 +164,23 @@ class BatchInvoiceTextRecognition
         return $accepted;
     }
 
+    private function isDeclaredWaybillValue(string $page, array $item): bool
+    {
+        if ($item['voucher_label'] !== '快递发货单' && ! preg_match('/快递|运单|运费/u', $page)) {
+            return false;
+        }
+        $page = str_replace([',', '，'], '', $page);
+        $amount = rtrim(rtrim($item['original_amount'], '0'), '.');
+        $fraction = str_contains($amount, '.') ? '0*' : '(?:\.0+)?';
+        $value = '(?:[\s:：¥￥]|人民币|[（(]元[）)])*'.preg_quote($amount, '/').$fraction.'(?![\d.])';
+        $excluded = '(?:声明价值|申报价值|保价(?:金额|价值)?|代收货款(?:金额)?)';
+        $charge = '(?:运费(?:合计|金额)?|实付(?:金额)?|费用合计|收费合计)';
+
+        return preg_match('/'.$excluded.$value.'/u', $page) && ! preg_match('/'.$charge.$value.'/u', $page);
+    }
+
     private function result(array $value, int $pages, string $tier): array
     {
-        return [...$value, 'status' => 'completed', 'pages' => $pages, 'done_pages' => range(1, $pages), 'tier' => $tier];
+        return [...$value, 'status' => $value['issues'] ? 'attention' : 'completed', 'pages' => $pages, 'done_pages' => range(1, $pages), 'tier' => $tier];
     }
 }
