@@ -19,7 +19,9 @@ use App\Support\ReimbursementWechatMessage;
 use App\Support\WechatSubscriptions;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\LazyCollection;
 use Illuminate\Validation\ValidationException;
 
 class ReimbursementService
@@ -37,7 +39,7 @@ class ReimbursementService
             ->whereColumn('version_id', 'reimbursement_versions.id')->where('user_id', $user->id));
     }
 
-    public function pendingApprovals(User $actor, int $page): LengthAwarePaginator
+    public function actionableApprovals(User $actor): LazyCollection
     {
         $candidates = $this->visible($actor)->where('status', 'pending')
             ->whereExists(fn ($q) => $q->selectRaw('1')->from('reimbursements')
@@ -45,13 +47,16 @@ class ReimbursementService
                 ->whereColumn('latest_version', 'reimbursement_versions.number'))
             ->whereExists(fn ($q) => $q->selectRaw('1')->from('reimbursement_access')
                 ->whereColumn('version_id', 'reimbursement_versions.id')->where('user_id', $actor->id)->where('kind', 'approver'));
+
+        return $candidates->orderByDesc('id')->lazy(100)->filter(fn ($version) => $this->canDecide($actor, $version));
+    }
+
+    public function pendingApprovals(User $actor, int $page): LengthAwarePaginator
+    {
         $total = 0;
         $items = [];
         // shortcut: scan assigned pending snapshots for exact shared-rule totals; index current assignees if backlog grows.
-        foreach ($candidates->orderByDesc('id')->lazy(100) as $version) {
-            if (! $this->canDecide($actor, $version)) {
-                continue;
-            }
+        foreach ($this->actionableApprovals($actor) as $version) {
             if ($total >= ($page - 1) * 20 && $total < $page * 20) {
                 $items[] = $version;
             }
@@ -164,7 +169,7 @@ class ReimbursementService
                     $files[] = ['id' => $upload->id, 'name' => $stored->original_name, 'mime' => $stored->mime_type, 'size' => (int) $stored->size];
                     $allIds[] = $id;
                 }
-                $items[] = ['invoice_date' => $item['invoice_date'] ?? null, 'description' => $item['description'] ?? '', 'amount' => $amount === null ? null : number_format($cents / 100, 2, '.', ''), 'cents' => $amount === null ? null : $cents, 'attachments' => $files, ...isset($item['evidence_source']) ? ['evidence_source' => $item['evidence_source']] : []];
+                $items[] = [...Arr::only($item, ['category', 'voucher_label', 'kind', 'payment_date']), 'invoice_date' => $item['invoice_date'] ?? null, 'description' => $item['description'] ?? '', 'amount' => $amount === null ? null : number_format($cents / 100, 2, '.', ''), 'cents' => $amount === null ? null : $cents, 'attachments' => $files, ...isset($item['evidence_source']) ? ['evidence_source' => $item['evidence_source']] : []];
             }
             $totalCents = array_sum(array_column($items, 'cents'));
             if ($manual && $totalCents < 1) {
@@ -173,8 +178,8 @@ class ReimbursementService
             if ($manual && $allIds === []) {
                 throw ValidationException::withMessages(['items' => '请至少上传一份报销凭证。']);
             }
-            if (collect($items)->flatMap(fn ($item) => $item['attachments'])->unique('id')->sum('size') > 200 * 1024 * 1024) {
-                throw ValidationException::withMessages(['items' => '单次提交的发票合计不能超过 200 MB。']);
+            if (collect($items)->flatMap(fn ($item) => $item['attachments'])->unique('id')->sum('size') > config('reimbursements.max_submission_bytes')) {
+                throw ValidationException::withMessages(['items' => '单次提交的发票合计不能超过 1 GB。']);
             }
             $request ??= Reimbursement::create(['user_id' => $actor->id, 'latest_version' => 0]);
             $request->update(['latest_version' => $request->latest_version + 1]);

@@ -32,6 +32,8 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Tests\TestCase;
 use ZipArchive;
 
@@ -861,5 +863,24 @@ class ReimbursementTest extends TestCase
             $this->artisan('reimbursements:retry-notice', ['id' => $notice->id])->assertFailed();
             $this->assertSame($state, $notice->fresh()->delivery_status);
         }
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_large_draft_context_can_attach_to_row_500_and_both_endpoints_reject_row_501(): void
+    {
+        $row = ['description' => str_repeat('A', 260), 'amount' => '1.00', 'attachments' => []];
+        $payload = ['title' => '大草稿', 'type' => '其他', 'note' => '业务费用', 'cc' => [], 'items' => array_fill(0, 500, $row)];
+        $id = (string) Str::uuid();
+        $context = json_encode(['id' => $id, 'operation' => (string) Str::uuid(), 'revision' => 0, 'item' => 499, 'payload' => $payload], JSON_THROW_ON_ERROR);
+        $this->assertGreaterThan(100000, strlen($context));
+        $uploaded = $this->actingAs($this->owner)->postJson('/reimbursements/uploads', ['draft_context' => $context, 'file' => UploadedFile::fake()->createWithContent('invoice.pdf', "%PDF-1.4\ninvoice")])->assertCreated()->json();
+        $payload['items'][499]['attachments'][] = $uploaded['file']['id'];
+        $revision = $uploaded['draft']['revision'];
+        $submission = [...$payload, 'manual_submission' => true, 'draft_id' => $id, 'draft_revision' => $revision, 'submission_key' => (string) Str::uuid()];
+        $overLimit = [...$payload, 'items' => [...$payload['items'], $row]];
+        $this->putJson('/reimbursements/drafts/'.$id, ['revision' => $revision, 'payload' => $overLimit])->assertUnprocessable()->assertJsonValidationErrors('payload.items');
+        $this->postJson('/reimbursements', [...$submission, 'items' => $overLimit['items']])->assertUnprocessable()->assertJsonValidationErrors('items');
+        $this->postJson('/reimbursements', $submission)->assertCreated()->assertJsonCount(500, 'record.items');
     }
 }

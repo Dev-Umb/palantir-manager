@@ -94,6 +94,9 @@ class ReimbursementEvidenceTest extends TestCase
         $this->assertSame('local', $result['tier']);
         $this->assertSame('111.00', $result['items'][0]['amount']);
         $this->assertSame('2026-11-25', $result['items'][0]['invoice_date']);
+        $undated = $reader->local(str_replace('2026-11-25', '未知', $text), $recognizer);
+        $this->assertSame('completed', $undated['status']);
+        $this->assertNull($undated['items'][0]['invoice_date']);
         foreach (['（小写）111.00' => '（小写）110.00', '金额合计' => "02 其他收费 次 1 1 5.00\n金额合计", '通行日期' => '票据号码'] as $before => $after) {
             $this->assertNull($reader->local(str_replace($before, $after, $text), $recognizer));
         }
@@ -360,6 +363,11 @@ class ReimbursementEvidenceTest extends TestCase
             $this->assertSame('12345678', $results[$id]['items'][0]['number']);
         }
         $this->assertSame('10000009', $results['multiple']['items'][1]['number']);
+        $qrHeader = [1 => ['number' => '12345678901234567890', 'date' => '2026-11-07', 'qr_amount' => '101.00']];
+        $undated = $this->candidate(['number' => '12345678901234567890', 'date' => null]);
+        $normalized = $reader->normalize(['items' => [$undated], 'page_issues' => []], [1], qrHeaders: $qrHeader);
+        $this->assertSame([], $normalized['issues']);
+        $this->assertSame('2026-11-07', $normalized['items'][0]['invoice_date']);
         $single = $reader->recognize($attachments['match'], batch: true);
         $this->assertSame('12345678901234567890', $single['items'][0]['number']);
         ReimbursementEvidenceAgent::assertNotPrompted(fn ($prompt) => str_contains($prompt->prompt, '12345678901234567890'));
@@ -392,19 +400,20 @@ class ReimbursementEvidenceTest extends TestCase
             return Process::result();
         });
         ReimbursementEvidenceAgent::fake([json_encode([
-            'items' => [$this->candidate(['page' => 2, 'amount' => '20.00']), $this->candidate(['page' => 1, 'amount' => '15.00'])],
+            'items' => [$this->candidate(['page' => 2, 'amount' => '20.00']), $this->candidate(['page' => 1, 'amount' => '15.00', 'date' => '2026-02-30', 'warnings' => ['开票日期缺失']])],
             'page_issues' => [['page' => 2, 'message' => '请核对']],
         ])])->preventStrayPrompts();
         $results = app(ReimbursementEvidenceRecognition::class)->recognizeSinglePageGroup($attachments);
         $this->assertSame(['first', 'second'], array_keys($results));
         $this->assertSame('15.00', $results['first']['items'][0]['amount']);
         $this->assertSame('completed', $results['first']['status']);
+        $this->assertSame('2026-11-07', $results['first']['items'][0]['invoice_date']);
         $this->assertSame('20.00', $results['second']['items'][0]['amount']);
         $this->assertSame('1-1', $results['second']['items'][0]['id']);
         $this->assertSame(1, $results['second']['items'][0]['page']);
         $this->assertSame([
             ['page' => 1, 'message' => '请核对'],
-            ['page' => 1, 'message' => '票号或开票日期与原件文本不一致，请对照原件核对。'],
+            ['page' => 1, 'message' => '票号与原件文本不一致，请对照原件核对。'],
         ], $results['second']['issues']);
         $this->assertSame('attention', $results['second']['status']);
         ReimbursementEvidenceAgent::assertPrompted(fn ($prompt) => count($prompt->attachments) === 2
@@ -426,10 +435,15 @@ class ReimbursementEvidenceTest extends TestCase
         $this->assertNull($reader->local(str_replace('*成品油*汽油', '*其他电池*电瓶', $source), $recognizer));
         $rail = '电子发票（铁路电子客票） 发票号码：１２３４５６７８９０１２３４５６７８９０ 开票日期：２０２６年１０月２４日 票价：￥２２．００';
         $this->assertSame('22.00', $reader->local($rail, $recognizer)['items'][0]['amount']);
+        foreach ([str_replace('开票日期：2026-12-09', '', $source), str_replace('２０２６年１０月２４日', '未知', $rail)] as $undated) {
+            $local = $reader->local($undated, $recognizer);
+            $this->assertSame('completed', $local['status']);
+            $this->assertNull($local['items'][0]['invoice_date']);
+        }
         $this->assertNull($reader->local($rail.' 退票', $recognizer));
         $this->assertNull($reader->local($source.$source, $recognizer));
         config(['ai.providers.aimon.key' => 'test', 'ai.providers.aimon.url' => 'https://local.test/v1']);
-        $valid = ['items' => [$this->candidate(['number' => '12345678', 'amount' => '15.00', 'date' => '2026-12-09'])], 'page_issues' => []];
+        $valid = ['items' => [$this->candidate(['number' => '12345678', 'amount' => '15.00', 'date' => '2025-01-01'])], 'page_issues' => []];
         $mismatch = ['items' => [$this->candidate(['number' => '12345678', 'amount' => '14.00'])], 'page_issues' => []];
         $toll = '车辆通行费票据（电子） 票据号码：0000012345 开票日期：20261209 客车车辆通行费 15.00 元';
         $matched = ['items' => [$this->candidate(['number' => '0000012345', 'amount' => '15.00', 'date' => '2026-12-09'])], 'page_issues' => []];
@@ -437,7 +451,10 @@ class ReimbursementEvidenceTest extends TestCase
         $paymentDateOnly['items'][0]['kind'] = 'receipt';
         Http::fake(['local.test/*' => Http::response(['choices' => [['finish_reason' => 'stop', 'message' => ['content' => json_encode(['results' => ['a' => $valid, 'b' => $mismatch, 'toll' => $matched, 'payment' => $paymentDateOnly]])]]]])]);
         $result = $reader->extract(['a' => [$source], 'b' => [$source], 'c' => [$source], 'toll' => [$toll], 'payment' => [$toll]], $recognizer);
-        $this->assertSame(['a', 'toll'], array_keys($result));
+        $this->assertSame(['a', 'toll', 'payment'], array_keys($result));
+        $this->assertSame('2026-12-09', $result['a']['items'][0]['invoice_date']);
+        $this->assertNull($result['payment']['items'][0]['invoice_date']);
+        $this->assertSame('2026-12-09', $result['payment']['items'][0]['payment_date']);
         $this->assertSame('text', $result['a']['tier']);
     }
 
@@ -574,6 +591,26 @@ class ReimbursementEvidenceTest extends TestCase
             } while ($result['status'] === 'processing');
             fwrite(STDERR, json_encode(['file' => basename($file), 'pages' => $result['pages'], 'candidates' => count($result['items']), 'recognized' => count(array_filter($result['items'], fn ($i) => $i['amount'] !== null)), 'issues' => $result['issues'], 'amounts' => array_map(fn ($item) => ['page' => $item['page'], 'region' => $item['region'], 'amount' => $item['amount'], 'kind' => $item['kind']], $result['items'])], JSON_UNESCAPED_UNICODE).PHP_EOL);
             $this->assertGreaterThan(0, $result['pages']);
+        }
+    }
+
+    public function test_only_invoice_and_payment_date_issues_are_optional(): void
+    {
+        $recognizer = app(ReimbursementEvidenceRecognition::class);
+        foreach ([null, [], 123, '2026-02-29', '2026-1-02', '2026/12/01', 'unknown'] as $date) {
+            $item = $this->candidate(['date' => $date, 'kind' => 'payment', 'status' => 'paid', 'warnings' => ['开票日期格式错误，请对照原件核对。']]);
+            $result = $recognizer->normalize(['items' => [$item], 'page_issues' => [['page' => 1, 'message' => '支付日期识别不清晰']]], [1]);
+            $this->assertNull($result['items'][0]['payment_date']);
+            $this->assertSame('101.00', $result['items'][0]['amount']);
+            $this->assertSame([], $result['items'][0]['warnings']);
+            $this->assertSame([], $result['issues']);
+        }
+        $item = $this->candidate();
+        unset($item['date']);
+        foreach (['开票日期模糊，金额也无法确认', '支付日期不明，付款状态待确认', '入住离店日期不明', '开票日期不清，疑似重复票号', '支付日期及保价金额模糊'] as $mixed) {
+            $result = $recognizer->normalize(['items' => [[...$item, 'warnings' => [$mixed]]], 'page_issues' => [['page' => 1, 'message' => $mixed]]], [1]);
+            $this->assertSame([$mixed], $result['items'][0]['warnings']);
+            $this->assertSame($mixed, $result['issues'][0]['message']);
         }
     }
 }

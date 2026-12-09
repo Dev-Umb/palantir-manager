@@ -22,7 +22,7 @@ class ReimbursementEvidenceAgent implements Agent
 逐页检查所有独立票据，包括同一页多个发票、收据、付款截图。按页码及从上到下、从左到右顺序输出。可以旋转阅读。
 每张独立凭证输出一项，不把发票商品明细拆成多张票，不把同一票的重复联、截图重复计费；不同凭证不可相加成一项。
 发票金额取含税总额（价税合计），收据取明确实付/费用合计。保价、余额、税额、商品单价不是报销金额。发票与付款截图即便疑似同一笔也分别输出，由用户确认关联。
-仅支持人民币。金额以字符串表示最多2位小数，日期YYYY-MM-DD；金额看不清或不确定填null，uncertain=true。uncertain仅表示金额提取不确定，缺失日期或未记载付款状态本身不代表明确列出的费用金额不确定。不得补猜缺失数字。
+仅支持人民币。金额以字符串表示最多2位小数，日期YYYY-MM-DD；金额看不清或不确定填null，uncertain=true。uncertain仅表示金额提取不确定，缺失日期或未记载付款状态本身不代表明确列出的费用金额不确定。不得补猜缺失数字。开票日期或支付日期识别不清、缺失、格式错误或可能偏差时填null，无需人工核对。严禁仅因此生成warnings、page_issues或设uncertain=true。仅金额、有效支出状态或影响定额金额的住宿晚数不确定时标记待核对，重复计费风险仍须报告。
 例如费用收据/运单明确列出费用合计但没有付款记录：kind=receipt、status=issued、date=null、uncertain=false，输出明确费用金额并在warnings说明需核对实际支出；不能把这种情况作为payment处理。
 kind为invoice（发票）、receipt（费用收据/含明确费用合计的运单）、payment（付款截图）；status为issued、paid、unpaid、failed、refunded、unknown。发票用issued；纸质收据、运单明确列出费用合计可用issued，不等于支付成功，由用户核对；付款截图须明确已成功支付才用paid。未付款、支付失败、退款不得作为已支付凭证。
 region是票据在页面的位置，如上半部、左下角；number是发票号码或交易单号，没有则null。description为原件费用内容短摘要，非发票date表示付款日期。

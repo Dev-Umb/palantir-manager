@@ -16,6 +16,6 @@ class ReimbursementBatch extends Model
 
     protected function casts(): array
     {
-        return ['user_id' => 'integer'];
+        return ['user_id' => 'integer', 'finished_at' => 'datetime'];
     }
 }

@@ -21,6 +21,16 @@ class ReimbursementEvidenceRecognition
 
     public function normalize(array $response, array $pages, bool $skipNonEvidence = false, bool $independentPages = false, array $qrHeaders = []): array
     {
+        foreach (is_array($response['items'] ?? null) ? $response['items'] : [] as $index => $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $date = $item['date'] ?? null;
+            if (! is_string($date) || ! preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $date, $parts)
+                || ! checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1])) {
+                $response['items'][$index]['date'] = null;
+            }
+        }
         $data = Validator::make($response, [
             'skipped_pages' => ['sometimes', 'array', 'max:50'],
             'skipped_pages.*' => ['required', 'integer', 'distinct', Rule::in($pages)],
@@ -46,7 +56,8 @@ class ReimbursementEvidenceRecognition
             'page_issues.*.message' => ['required', 'string', 'max:300'],
         ])->validate();
         $items = [];
-        $issues = $data['page_issues'];
+        $issues = [];
+        $pagesWithUnclearAmounts = [];
         $counts = [];
         $numbers = [];
         $itemsPerPage = $qrHeaders ? array_count_values(array_column($data['items'], 'page')) : [];
@@ -68,10 +79,12 @@ class ReimbursementEvidenceRecognition
             $originalAmount = $amount;
             $header = $qrHeaders[$page] ?? null;
             if ($header && $itemsPerPage[$page] === 1) {
-                if ($item['kind'] === 'invoice' && $item['date'] === $header['date'] && $originalAmount === $header['qr_amount']) {
+                if ($item['kind'] === 'invoice' && $originalAmount === $header['qr_amount']
+                    && ($item['number'] === $header['number'] || $item['date'] === $header['date'])) {
                     $item['number'] = $header['number'];
+                    $item['date'] = $header['date'];
                 } else {
-                    $issues[] = ['page' => $page, 'message' => '请对照原件二维码核对凭证类型、票面金额及开票日期。'];
+                    $issues[] = ['page' => $page, 'message' => '请对照原件二维码核对凭证类型、票面金额及票号。'];
                 }
             }
             $numberKey = ($independentPages ? $page.':' : '').$item['number'];
@@ -94,6 +107,11 @@ class ReimbursementEvidenceRecognition
                     $lodgingNote = "\n原票金额：{$originalAmount} 元；住宿 {$nights} 晚，按每天固定 100 元自动填入 {$amount} 元，可手动修改。";
                 }
             }
+            if ($amount === null) {
+                $pagesWithUnclearAmounts[$page] = true;
+            } else {
+                $warnings = array_values(array_filter($warnings, fn ($warning) => ! $this->isDateOnlyIssue($warning)));
+            }
             $items[] = [
                 'id' => $page.'-'.$counts[$page], 'page' => $page, 'region' => $item['region'],
                 'category' => $item['category'] ?? null,
@@ -109,6 +127,9 @@ class ReimbursementEvidenceRecognition
                 $issues[] = ['page' => $page, 'message' => $item['region'].'：'.implode('；', $warnings)];
             }
         }
+        $pageIssues = array_filter($data['page_issues'], fn ($issue) => ! isset($counts[$issue['page']])
+            || isset($pagesWithUnclearAmounts[$issue['page']]) || ! $this->isDateOnlyIssue($issue['message']));
+        $issues = [...array_values($pageIssues), ...$issues];
         foreach ($pages as $page) {
             if (! isset($counts[$page]) && ! ($skipNonEvidence && in_array($page, $data['skipped_pages'] ?? [], true)) && ! collect($issues)->contains('page', $page)) {
                 $issues[] = ['page' => $page, 'message' => '此页未识别到凭证，请核对原件。'];
@@ -116,6 +137,21 @@ class ReimbursementEvidenceRecognition
         }
 
         return ['items' => $items, 'issues' => $issues];
+    }
+
+    private function isDateOnlyIssue(string $message): bool
+    {
+        // Require an explicit invoice/payment date and consume the entire observation.
+        // Unknown wording may describe another issue on the same receipt.
+        $date = '(?:(?:发票开票|开票|发票|支付|付款|交易)(?:的)?(?:日期|时间))';
+        if (! preg_match('/'.$date.'/u', $message)) {
+            return false;
+        }
+        $reading = '识别|提取|读取|读出|辨认|辨识|显示|印刷|填写|提供|标注|注明|记载|看清|看不清|确认|确定|准确|清晰|清楚|明确|核对|复核|核实|可见|遮挡';
+        $problem = '模糊|缺失|缺少|缺漏|缺损|缺|为空|空白|有误|错误|异常|偏差|偏移|不符|不一致|无效|不完整|不标准|不规范|不明|不详|不清';
+        $context = '未能|未|无法|不能|难以|不|可能|存在|疑似|有|的|与|或|及|和|原件|原票|文本层|票面|图像|文本|原文|字段|格式|仅|请|需要|需|建议|对照|人工|手工|手动|被|部分|信息|该|应为|为|YYYY-MM-DD';
+
+        return preg_match('/^(?:'.$date.'|'.$reading.'|'.$problem.'|'.$context.'|[\s，,。；;：:、\/（）()\d.年月日\-])+$/iuD', trim($message)) === 1;
     }
 
     public function recognize(StoredAttachment $attachment, array $previous = [], bool $batch = false): array
@@ -315,7 +351,7 @@ class ReimbursementEvidenceRecognition
         $headers = array_filter($headers);
         $textHeaders = array_filter($headers, fn ($header) => ! isset($header['qr_amount']));
         if ($textHeaders) {
-            $prompt .= "\n以下为原 PDF 文本中唯一标注的票号及开票日期，键为图片页码。逐图核对对应票头；多凭证页不得共用票头，图文冲突请在 page_issues 标记。".json_encode($textHeaders, JSON_THROW_ON_ERROR);
+            $prompt .= "\n以下为原 PDF 文本中唯一标注的票号及开票日期，键为图片页码。逐图核对票号，多凭证页不得共用票头。仅票号冲突时在 page_issues 标记。开票日期由系统从单票文本回填。".json_encode($textHeaders, JSON_THROW_ON_ERROR);
         }
         $model = $batch ? config('reimbursements.batch_vision_model') : null;
         $provider = $batch && str_starts_with($model, 'deepseek-') ? 'aimon-deepseek' : 'aimon';
@@ -337,8 +373,14 @@ class ReimbursementEvidenceRecognition
         $result = $this->normalize(json_decode($json, true, flags: JSON_THROW_ON_ERROR), $pages, independentPages: $independentPages, qrHeaders: array_diff_key($headers, $textHeaders));
         foreach ($textHeaders as $page => $header) {
             $items = collect($result['items'])->where('page', $page);
-            if ($items->count() === 1 && ! BatchInvoiceTextRecognition::matchesInvoiceHeader($items->first(), $header)) {
-                $result['issues'][] = ['page' => $page, 'message' => '票号或开票日期与原件文本不一致，请对照原件核对。'];
+            $item = $items->first();
+            if ($items->count() !== 1) {
+                continue;
+            }
+            if (! BatchInvoiceTextRecognition::matchesInvoiceHeader($item, $header)) {
+                $result['issues'][] = ['page' => $page, 'message' => '票号与原件文本不一致，请对照原件核对。'];
+            } elseif (isset($header['date']) && $item['kind'] === 'invoice') {
+                $result['items'][$items->keys()->first()]['invoice_date'] = $header['date'];
             }
         }
 

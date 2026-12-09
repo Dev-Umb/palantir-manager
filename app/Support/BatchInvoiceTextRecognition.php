@@ -34,14 +34,13 @@ class BatchInvoiceTextRecognition
     /** @param  array{number: string, date?: string}  $header */
     public static function matchesInvoiceHeader(array $item, array $header): bool
     {
-        return $item['number'] === $header['number']
-            && (! isset($header['date']) || $item['invoice_date'] === $header['date']);
+        return $item['number'] === $header['number'];
     }
 
     public function local(string $text, ReimbursementEvidenceRecognition $recognizer): ?array
     {
         $text = mb_convert_kana($text, 'as', 'UTF-8');
-        if (preg_match('/红字|作废|负数|退款|外币|美元|USD|EUR|港币|HKD/iu', $text)) {
+        if (preg_match('/红字|红冲|作废|负数|退款|未付|待付|未支付|支付失败|外币|美元|USD|欧元|EUR|港币|HKD/iu', $text)) {
             return null;
         }
         if (preg_match('/^\h*(?:河北省收费公路车辆通行费票据|江苏省车辆通行费专用票据)[（(]电子[)）]\h*$/mu', $text)) {
@@ -51,15 +50,14 @@ class BatchInvoiceTextRecognition
             if (preg_match('/退票|改签|手续费/u', $text)
                 || preg_match_all('/票价\s*[:：]\s*[¥￥]\s*([0-9]{1,7}\.[0-9]{2})(?![0-9])/u', $text, $fares) !== 1
                 || preg_match_all('/发票号码\s*[:：]\s*([0-9]{20})(?![0-9])/u', $text, $numbers) !== 1
-                || ! preg_match('/开票日期\s*[:：]\s*(\d{4})年(\d{1,2})月(\d{1,2})日/u', $text, $date)
-                || ! checkdate((int) $date[2], (int) $date[3], (int) $date[1]) || (float) $fares[1][0] <= 0) {
+                || (float) $fares[1][0] <= 0) {
                 return null;
             }
 
-            return $this->invoice($recognizer, '差旅交通', '铁路客票', $fares[1][0], $numbers[1][0], sprintf('%04d-%02d-%02d', $date[1], $date[2], $date[3]));
+            return $this->invoice($recognizer, '差旅交通', '铁路客票', $fares[1][0], $numbers[1][0], self::invoiceHeader($text)['date'] ?? null);
         }
         $fields = $this->parser->parse($text)['fields'];
-        if (! $fields['total_cents'] || $fields['total_cents'] > 999999999 || ! $fields['invoice_date'] || ! $fields['seller'] || ! $fields['invoice_number']
+        if (! $fields['total_cents'] || $fields['total_cents'] > 999999999 || ! $fields['seller'] || ! $fields['invoice_number']
             || ! preg_match('/电子发票|增值税.*发票/u', $text)
             || ! preg_match('/[￥¥]|人民币/u', $text)) {
             return null;
@@ -106,13 +104,13 @@ class BatchInvoiceTextRecognition
     private function localTollReceipt(string $text, ReimbursementEvidenceRecognition $recognizer): ?array
     {
         $header = self::invoiceHeader($text);
-        if (! isset($header['date']) || preg_match_all('/金额合计/u', $text) !== 1
+        if (! $header || preg_match_all('/金额合计/u', $text) !== 1
             || ! preg_match('/项目编码[^\n]*项目名称[^\n]*金额\h*[（(]元[)）][^\n]*\R\s*(\d+\h+(?:客车)?车辆通行费(?:[（(]限于政府还贷[)）])?)\h+次\h+1(?:\.0+)?\h+\d+(?:\.\d+)?\h+(\d{1,7}\.\d{2})\s*金额合计\h*[（(]大写[)）][^\n]+?[（(]小写[)）]\h*([0-9]+\.\d{2})\h*$/mu', $text, $line)
             || $line[2] !== $line[3] || (float) $line[2] <= 0) {
             return null;
         }
 
-        return $this->invoice($recognizer, '高速费', '车辆通行费', $line[2], $header['number'], $header['date']);
+        return $this->invoice($recognizer, '高速费', '车辆通行费', $line[2], $header['number'], $header['date'] ?? null);
     }
 
     /** @return array{int|null, string}|null */
@@ -134,7 +132,7 @@ class BatchInvoiceTextRecognition
         return $quantity <= 3650 ? [$quantity, ''] : null;
     }
 
-    private function invoice(ReimbursementEvidenceRecognition $recognizer, string $type, string $description, string $amount, string $number, string $date, ?int $lodgingNights = null): array
+    private function invoice(ReimbursementEvidenceRecognition $recognizer, string $type, string $description, string $amount, string $number, ?string $date, ?int $lodgingNights = null): array
     {
         $candidate = ['page' => 1, 'region' => '整页', 'kind' => 'invoice', 'status' => 'issued', 'type' => $type,
             'amount' => $amount, 'category' => match ($type) {
@@ -205,6 +203,9 @@ class BatchInvoiceTextRecognition
                 $header = self::invoiceHeader(reset($pages));
                 if ($header && ! self::matchesInvoiceHeader($value['items'][0], $header)) {
                     continue;
+                }
+                if (isset($header['date']) && $value['items'][0]['kind'] === 'invoice') {
+                    $value['items'][0]['invoice_date'] = $header['date'];
                 }
             }
             $accepted[$id] = $this->result($value, count($pages), 'text');

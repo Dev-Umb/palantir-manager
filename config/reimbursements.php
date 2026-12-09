@@ -1,6 +1,8 @@
 <?php
 
 return [
+    'max_items' => 500,
+    'max_submission_bytes' => 1073741824,
     'categories' => ['加油费', '高速过路费', '住宿费', '交通费', '停车维保费', '餐饮招待费', '邮寄物流费', '通信话费', '办公打印费', '其他费用'],
     'voucher_labels' => ['电子发票', '快递发货单', '微信支付', '纸质收据'],
     'text_batch_size' => max(1, min(12, (int) env('REIMBURSEMENT_EVIDENCE_TEXT_BATCH_SIZE', 12))),
