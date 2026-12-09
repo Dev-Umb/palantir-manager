@@ -231,6 +231,9 @@ test('bulk review keeps originals on their own expense, folds after three, and r
  p.toggleFiles(tap({i:2}));assert.equal(p.data.reviewRows[0].open,true);
  assert.equal(p.data.rowViews[0].files[0].cardIndex,p.data.rowViews[1].files[0].cardIndex);
  assert.equal(p.data.reviewRows[0].files[0].id,'f3');
+ p.itemInput({...tap({i:2,key:'description'}),detail:{value:'酒店房费'}});
+ assert.equal(p.data.expenseGroups[0].fileCount,4);assert.equal(p.data.expenseGroups[0].visibleFileCount,3);
+ p.itemInput({...tap({i:2,key:'description'}),detail:{value:''}});
  p.itemInput({...tap({i:1,key:'description'}),detail:{value:'顺丰快递'}});
  assert.deepEqual(Array.from(p.data.expenseGroups,g=>g.description),['住宿费','邮寄物流费','其他费用']);
  p.itemInput({...tap({i:1,key:'amount'}),detail:{value:'1.21'}});

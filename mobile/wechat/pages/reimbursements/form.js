@@ -69,7 +69,8 @@ Page({data:{expenseGroups:[],showExpenseDetails:true,attachmentCards:[],title:''
   }
   const expenseGroups=summary.groups.map(group=>{
    const regular=group.rows.filter(i=>!rowViews[i].needsReview);
-   return {...group,rows:regular,reviewCount:group.count-regular.length,
+   const visibleFileCount=new Set(regular.flatMap(i=>rowViews[i].files.map(file=>file.key))).size;
+   return {...group,rows:regular,visibleFileCount,reviewCount:group.count-regular.length,
     open:this.groupExpansion?.[group.description] ?? (summary.attachmentCount<=oa.attachmentFoldLimit)};
   });
   this.setData({attachmentCards:cards,reviewRows,rowViews,expenseGroups,pendingUploads});

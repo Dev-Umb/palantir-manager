@@ -3,7 +3,7 @@
 <view class="box"><view class="heading">费用汇总</view>
  <view wx:for="{{record.expenseSummary.groups}}" wx:for-item="group" wx:key="description" class="expense">
   <view class="row summary-row"><view class="grow">{{group.description}}<text class="sub"> · {{group.count}} 笔</text></view><text class="summary-money">{{group.pending===group.count?'金额未填':'¥'+group.total}}</text></view>
-  <button class="text-button disclosure" data-category="{{group.description}}" bindtap="toggleGroup">费用及附件（{{group.fileCount}} 份原件） · {{group.open?'收起':'展开'}}</button>
+  <button class="text-button disclosure" data-category="{{group.description}}" bindtap="toggleGroup">{{group.open?'收起':'展开'}}{{group.fileCount?' '+group.fileCount+' 份附件':'费用明细'}}</button>
   <block wx:if="{{group.open}}">
    <view wx:for="{{group.rows}}" wx:for-item="i" wx:key="*this" class="expense-line">
     <view class="row"><text>{{record.items[i].shortDescription || '费用 '+(i+1)}}</text><text>{{record.items[i].total?'¥'+record.items[i].total:'金额未填'}}</text></view>
