@@ -15,3 +15,7 @@ The system SHALL recognize unambiguous standard lodging invoices locally using t
 #### Scenario: Standard electronic toll receipt
 - **WHEN** a supported single-charge toll receipt has an explicit issue date and matching line and total amounts
 - **THEN** extract it locally and keep ambiguous or mixed-charge documents on the existing fallback path
+
+#### Scenario: Local QR verification for scanned invoices
+- **WHEN** a scanned page has exactly one supported invoice QR code and one recognized invoice with the same original amount and issue date
+- **THEN** use the QR invoice number, keep the original amount and category, and flag conflicting evidence for review without overwriting it

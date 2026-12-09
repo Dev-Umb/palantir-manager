@@ -314,6 +314,57 @@ class ReimbursementEvidenceTest extends TestCase
             && collect($request['messages'][1]['content'])->contains(fn ($part) => ($part['image_url']['url'] ?? null) === 'data:image/png;base64,'.base64_encode($bytes)));
     }
 
+    public function test_scan_number_uses_one_matching_invoice_qr_and_preserves_conflicting_or_ambiguous_results(): void
+    {
+        $disk = Storage::fake('local');
+        $attachments = [];
+        $qr = 'QRCode "01,32,,12345678901234567890,101.00,20261107,,FF3A"';
+        foreach (['match', 'different', 'two', 'unrelated', 'multiple'] as $id) {
+            $disk->put($id.'.pdf', '%PDF');
+            $attachments[$id] = new StoredAttachment(['disk' => 'local', 'object_key' => $id.'.pdf', 'size' => 4, 'sha256' => hash('sha256', '%PDF'), 'mime_type' => 'application/pdf']);
+        }
+        $this->mock(InvoiceMemoryWorkspace::class)->shouldReceive('run')->andReturnUsing(fn ($callback) => $callback($disk->path('')));
+        $reader = app(ReimbursementEvidenceRecognition::class);
+        Process::fake(function (PendingProcess $p) use ($qr) {
+            $args = $p->command;
+            if ($args[0] === 'pdftoppm') {
+                file_put_contents(end($args).'.jpg', 'image');
+            }
+
+            return match ($args[0]) {
+                'pdfinfo' => Process::result(output: 'Pages: 1'),
+                'pdftotext' => Process::result(output: "\f"),
+                'ZXingReader' => Process::result(output: match (basename(end($args))) {
+                    'two.jpg' => "a.jpg $qr\na.jpg $qr",
+                    'unrelated.jpg' => 'a.jpg QRCode "https://example.test/"',
+                    default => 'image.jpg '.$qr,
+                }),
+                default => Process::result(),
+            };
+        });
+        $items = [];
+        foreach (range(1, 5) as $page) {
+            $items[] = $this->candidate(['page' => $page, 'amount' => $page === 2 ? '100.00' : '101.00']);
+        }
+        $items[] = $this->candidate(['page' => 5, 'number' => '10000009']);
+        ReimbursementEvidenceAgent::fake([
+            json_encode(['items' => $items, 'page_issues' => []]),
+            json_encode(['items' => [$this->candidate()], 'page_issues' => []]),
+        ])->preventStrayPrompts();
+        $results = $reader->recognizeSinglePageGroup($attachments);
+        $this->assertSame('12345678901234567890', $results['match']['items'][0]['number']);
+        $this->assertStringEndsWith('凭证号码：12345678901234567890', $results['match']['items'][0]['description']);
+        $this->assertSame('completed', $results['match']['status']);
+        $this->assertSame('attention', $results['different']['status']);
+        foreach (['different', 'two', 'unrelated', 'multiple'] as $id) {
+            $this->assertSame('12345678', $results[$id]['items'][0]['number']);
+        }
+        $this->assertSame('10000009', $results['multiple']['items'][1]['number']);
+        $single = $reader->recognize($attachments['match'], batch: true);
+        $this->assertSame('12345678901234567890', $single['items'][0]['number']);
+        ReimbursementEvidenceAgent::assertNotPrompted(fn ($prompt) => str_contains($prompt->prompt, '12345678901234567890'));
+    }
+
     public function test_group_uses_one_model_request_for_independent_pdfs_and_restores_local_page_numbers(): void
     {
         Storage::fake('local');
