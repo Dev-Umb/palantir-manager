@@ -69,7 +69,7 @@ class ReimbursementController extends Controller
         $query->when($filters['to'] ?? null, fn ($q, $date) => $q->whereDate('created_at', '<=', $date));
         $pendingCount = (clone $query)->where('status', 'pending')->count();
         $query->when($filters['status'] ?? null, fn ($q, $status) => $q->where('status', $status));
-        $records = $query->latest('id')->paginate(20)->withQueryString()->through(fn ($v) => $this->service->present($request->user(), $v));
+        $records = $query->latest('id')->paginate(20)->withQueryString()->through(fn ($v) => $this->service->present($request->user(), $v, withEvidenceTypes: false));
 
         return $this->page($request, 'Index', ['records' => $records, 'pending_count' => $pendingCount, 'filters' => [...$filters, 'scope' => $scope, ...($web ? ['workspace' => $workspace] : [])], ...$this->capabilities($request), ...($web ? ['approval_ui' => $approvalUi, 'notice_unread_count' => ReimbursementNotice::where('user_id', $request->user()->id)->whereNull('read_at')->count()] : [])]);
     }
@@ -103,7 +103,7 @@ class ReimbursementController extends Controller
         abort_unless($request->user()->roles()->where('name', 'admin')->exists(), 403);
         $data = $request->validate(['page' => ['sometimes', 'integer', 'min:1', 'max:100000']]);
         $records = $this->service->pendingApprovals($request->user(), (int) ($data['page'] ?? 1))
-            ->through(fn ($version) => $this->service->present($request->user(), $version));
+            ->through(fn ($version) => $this->service->present($request->user(), $version, withEvidenceTypes: false));
 
         return response()->json(['records' => $records])->header('Cache-Control', 'no-store, private');
     }

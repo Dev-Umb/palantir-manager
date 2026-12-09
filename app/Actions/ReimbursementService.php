@@ -335,7 +335,7 @@ class ReimbursementService
         AuditLog::create(['user_id' => $actor->id, 'action' => 'reimbursement.'.$action, 'subject_type' => 'reimbursement', 'subject_id' => (string) $id, 'payload' => $payload]);
     }
 
-    public function present(User $actor, ReimbursementVersion $version): array
+    public function present(User $actor, ReimbursementVersion $version, bool $withEvidenceTypes = true): array
     {
         $data = $version->only(['id', 'reimbursement_id', 'number', 'title', 'type', 'note', 'items', 'total_cents', 'flow', 'cc', 'decisions', 'node_index', 'status', 'created_at']);
         $data['owner'] = User::withTrashed()->find($version->user_id)?->only(['id', 'name']);
@@ -347,7 +347,19 @@ class ReimbursementService
         $data['url'] = route('reimbursements.show', $version, false);
         $data['zip_url'] = route('reimbursements.zip', $version, false);
         $data['versions'] = $this->visible($actor)->where('reimbursement_id', $version->reimbursement_id)->orderByDesc('number')->get(['id', 'number'])->map(fn ($v) => ['number' => $v->number, 'url' => route('reimbursements.show', $v, false)])->all();
-        $data['items'] = array_map(function ($item) use ($version) {
+        $sourceIds = collect($data['items'])->pluck('evidence_source.upload_id')->filter()->unique();
+        $uploads = $withEvidenceTypes && $sourceIds->isNotEmpty()
+            ? ReimbursementUpload::where('reimbursement_id', $version->reimbursement_id)->whereKey($sourceIds->all())->get(['id', 'evidence_result'])->keyBy('id')
+            : collect();
+        $data['items'] = array_map(function ($item) use ($version, $uploads) {
+            $source = $item['evidence_source'] ?? null;
+            if ($source && ($upload = $uploads->get($source['upload_id']))) {
+                $candidate = collect($upload->evidence_result['items'] ?? [])->firstWhere('id', $source['candidate_id']);
+                if (isset($candidate['type'], $candidate['description'])) {
+                    $item['recognized_expense'] = ['type' => $candidate['type'], 'description' => str($candidate['description'])->before("\n")->toString()];
+                }
+            }
+
             $item['attachments'] = array_map(fn ($file) => [...$file,
                 'preview_url' => route('reimbursements.file', [$version, $file['id']], false).'?inline=1',
                 'download_url' => route('reimbursements.file', [$version, $file['id']], false),

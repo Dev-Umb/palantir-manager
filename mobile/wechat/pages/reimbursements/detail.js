@@ -1,5 +1,10 @@
 const api=require('../../services/api'),u=require('../../utils/page'),oa=require('./common'),attachments=require('../../services/attachments');
-Page({data:{record:null,loading:false,error:'',expenses:false,progress:true,cc:true,busy:false,canApprove:false,decisionNote:'',decisionResult:''},onLoad(o){this.id=o.id;u.attach(this,{record:null,canApprove:false,decisionNote:'',decisionResult:'',busy:false});},onUnload:u.unload,onShow(){if(u.requireLogin())this.refresh();},refresh(){if(this.data.busy)return;this.setData({canApprove:false,record:null});return u.run(this,async()=>{await api.session();const record=oa.display((await api.request('/reimbursements/versions/'+this.id)).record);return {record,canApprove:oa.isAdmin()&&record.can_decide};});},toggle(e){const k=e.currentTarget.dataset.key;this.setData({[k]:!this.data[k]});},version(e){u.navigate('/pages/reimbursements/detail?id='+e.currentTarget.dataset.id);},resubmit(){u.navigate('/pages/reimbursements/form?id='+this.id);},
+Page({data:{record:null,loading:false,error:'',progress:true,cc:true,busy:false,canApprove:false,decisionNote:'',decisionResult:''},onLoad(o){this.id=o.id;u.attach(this,{record:null,canApprove:false,decisionNote:'',decisionResult:'',busy:false});},onUnload:u.unload,onShow(){if(u.requireLogin())this.refresh();},refresh(){if(this.data.busy)return;this.setData({canApprove:false,record:null});return u.run(this,async()=>{await api.session();const record=oa.display((await api.request('/reimbursements/versions/'+this.id)).record);return {record,canApprove:oa.isAdmin()&&record.can_decide};});},toggle(e){const k=e.currentTarget.dataset.key;this.setData({[k]:!this.data[k]});},version(e){u.navigate('/pages/reimbursements/detail?id='+e.currentTarget.dataset.id);},resubmit(){u.navigate('/pages/reimbursements/form?id='+this.id);},
+ toggleGroup(e){
+  const groups=this.data.record.expenseSummary.groups;
+  const index=groups.findIndex(group=>group.description===e.currentTarget.dataset.category);
+  if(index>=0)this.setData({['record.expenseSummary.groups['+index+'].open']:!groups[index].open});
+ },
  note(e){if(!this.data.busy)this.setData({decisionNote:e.detail.value});},
  async withdraw(){
   const record=this.data.record;

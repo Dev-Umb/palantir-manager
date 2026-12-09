@@ -100,7 +100,7 @@ test('failed delete retains card; account switch or non-draft scope sends no del
 
 test('expense red trash keeps removal, upload protection and remaining expense amounts',()=>{
  const p=load('form',{onClear(){}});p.data.items=[{amount:'113.00',attachments:[{id:'first'}]},{amount:'20.50',attachments:[{id:'second'}]}];const e={currentTarget:{dataset:{i:0}}};p.data.uploading=true;p.remove(e);assert.equal(p.data.items.length,2);p.data.uploading=false;p.remove(e);assert.equal(p.data.items.length,1);assert.equal(p.data.items[0].attachments[0].id,'second');assert.equal(p.data.total,'20.50');
- const w=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/form.wxml'),'utf8');assert.match(w,/class="delete-icon-button" aria-label="删除费用/);assert.match(w,/wx:if="{{items.length>1}}"/);assert.match(w,/bindtap="removeFile">移除/);const css=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/common.wxss'),'utf8');assert.match(css,/color:#d93025/);
+ const w=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/form.wxml'),'utf8');assert.match(w,/class="delete-icon-button" aria-label="删除费用/);assert.match(w,/canRemove:items.length>1/);assert.match(w,/bindtap="removeFile">移除/);const css=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/common.wxss'),'utf8');assert.match(css,/color:#d93025/);
 });
 
 test('multi-ticket evidence creates editable expenses once and preserves manual edits on retry',async()=>{
@@ -212,5 +212,31 @@ test('a retained unreadable PDF opens on editable expenses with its original att
  assert.equal(p.data.showExpenseDetails,false);assert.equal(p.data.reviewRows[0].files[0].name,attachment.name);assert.equal(p.data.items[0].amount,'');
  assert.equal(p.data.attachmentCards[0].name,'出差发票.pdf');assert.equal(p.data.attachmentCards[0].red,true);
  assert.match(p.data.attachmentCards[0].message,/手工补录/);
+ p.closed=true;clearTimeout(p.draftTimer);
+});
+
+test('bulk review keeps originals on their own expense, folds after three, and retains expansion across edits',async()=>{
+ const files=Array.from({length:4},(_,i)=>({id:'f'+i,name:'原件'+i+'.pdf',mime:'application/pdf',evidence_status:'completed'}));
+ const items=[{description:'住宿费',amount:'100.00',attachments:files.slice(0,3)},
+  {description:'名片制作',amount:'10.00',attachments:[files[0]]},
+  {description:'',amount:'',attachments:[{...files[3],mime:'image/png',evidence_status:'failed'}]}];
+ const draft={id:'layout',batch_id:'batch',revision:1,payload:{title:'分类核对',note:'',type:'其他',cc:[],items}};
+ const api={onClear:()=>()=>{},epoch:()=>1,request:async url=>url.endsWith('/options')?{types:['其他'],capabilities:{submit:true},users:[]}:{draft}};
+ const p=load('form',api);p.onLoad({draft:'layout'});await p.loaded;
+ assert.equal(p.data.reviewRows.length,1);assert.equal(p.data.reviewRows[0].open,false);assert.equal(p.data.reviewRows[0].attentionCount,1);
+ assert.deepEqual(Array.from(p.data.expenseGroups,g=>g.open),[false,false,false]);
+ const tap=(dataset)=>({currentTarget:{dataset}});
+ p.toggleGroup(tap({category:'住宿费'}));assert.equal(p.data.expenseGroups[0].open,true);
+ assert.equal(p.data.expenseGroups[1].open,false);
+ p.toggleFiles(tap({i:2}));assert.equal(p.data.reviewRows[0].open,true);
+ assert.equal(p.data.rowViews[0].files[0].cardIndex,p.data.rowViews[1].files[0].cardIndex);
+ assert.equal(p.data.reviewRows[0].files[0].id,'f3');
+ p.itemInput({...tap({i:1,key:'description'}),detail:{value:'顺丰快递'}});
+ assert.deepEqual(Array.from(p.data.expenseGroups,g=>g.description),['住宿费','邮寄物流费','其他费用']);
+ p.itemInput({...tap({i:1,key:'amount'}),detail:{value:'1.21'}});
+ assert.equal(p.data.expenseGroups[1].total,'1.21');assert.equal(p.data.total,'101.21');assert.equal(p.data.reviewRows[0].open,true);
+ assert.equal(p.draftPayload().items[1].attachments[0],'f0');
+ const w=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/form.wxml'),'utf8');
+ assert.doesNotMatch(w,/wx:for="{{attachmentCards}}"/);assert.ok(w.indexOf('data-key="amount"')<w.indexOf('wx:for="{{row.files}}"'));
  p.closed=true;clearTimeout(p.draftTimer);
 });

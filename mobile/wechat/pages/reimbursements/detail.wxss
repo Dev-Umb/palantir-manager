@@ -1,3 +1,7 @@
 @import "./common.wxss";
 
 .summary-row{display:flex;align-items:center;justify-content:space-between;gap:24rpx}.summary-money{flex-shrink:0;white-space:nowrap;font-weight:600}.summary-row .grow{min-width:0;word-break:break-all}
+
+.oa .disclosure{margin:4rpx 0 0;text-align:left}
+.expense-line{border-top:1rpx solid #edf0f4;padding:18rpx 0 12rpx;margin-left:12rpx}
+.expense-line .file{padding-left:12rpx;word-break:break-all}

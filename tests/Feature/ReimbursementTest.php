@@ -426,10 +426,14 @@ class ReimbursementTest extends TestCase
     {
         $input = $this->input();
         $id = $input['items'][0]['attachments'][0];
-        ReimbursementUpload::findOrFail($id)->forceFill(['evidence_status' => 'completed', 'evidence_result' => ['items' => [['id' => '1-1'], ['id' => '2-1']]]])->save();
+        ReimbursementUpload::findOrFail($id)->forceFill(['evidence_status' => 'completed', 'evidence_result' => ['items' => [['id' => '1-1', 'type' => '加油费', 'description' => "95号\n凭证号码：123"], ['id' => '2-1', 'type' => '话费', 'description' => '通信服务']]]])->save();
         $input['items'] = array_map(fn ($candidate) => [...$input['items'][0], 'description' => '手工核对', 'amount' => '8.88', 'evidence_source' => ['upload_id' => $id, 'candidate_id' => $candidate]], ['1-1', '2-1']);
         $result = $this->actingAs($this->owner)->postJson('/reimbursements', $input)->assertCreated();
         $result->assertJsonPath('record.items.0.amount', '8.88')->assertJsonPath('record.items.1.evidence_source.candidate_id', '2-1');
+        $this->getJson($result->json('record.url'))->assertOk()
+            ->assertJsonPath('record.items.0.recognized_expense', ['type' => '加油费', 'description' => '95号'])
+            ->assertJsonPath('record.items.1.recognized_expense.type', '话费')
+            ->assertJsonPath('record.items.1.description', '手工核对');
         $response = $this->get($result->json('record.zip_url'))->assertOk();
         $path = $response->baseResponse->getFile()->getPathname();
         $zip = new ZipArchive;
