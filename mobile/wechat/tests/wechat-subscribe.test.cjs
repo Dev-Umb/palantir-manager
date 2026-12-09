@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-function load(api,wx={}){const module={exports:{}};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../services/wechat.js'),'utf8'),{module,exports:module.exports,require:n=>api,wx,Promise});return module.exports;}
+function load(api,wx={},clock=Date){api.onClear ||= ()=>{};const module={exports:{}};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../services/wechat.js'),'utf8'),{module,exports:module.exports,require:n=>api,wx,Promise,Date:clock});return module.exports;}
 function state(overrides={}){return {configured:true,bound:true,addressable:true,templates:[{key:'reimbursement_approval',template_id:'tmpl-a'},{key:'reimbursement_result',template_id:'tmpl-r'}],grants:{},...overrides};}
 test('prepare caches configured templates and refreshes legacy openid bindings',async()=>{
  const calls=[];let reads=0;
@@ -41,4 +41,46 @@ test('reimbursement navigation tops up subscriptions before opening, other pages
  requested=null;page.navigate('/pages/projects/projects');
  assert.equal(requested,null);assert.deepEqual(opened,['/pages/reimbursements/index?approval=1','/pages/reimbursements/index','/pages/projects/projects']);
  for(const url of ['/pages/reimbursements/batch','/pages/reimbursements/batch?id=resume']){page.navigate(url);assert.equal(requested,null);assert.equal(opened.at(-1),url);}
+});
+
+test('subscription cooldown is per template, starts on invocation and expires after ten minutes', async () => {
+ let now = 0, completions = 0;
+ const prompts = [];
+ const service = load({request: async () => state()}, {requestSubscribeMessage: options => prompts.push(options)}, {now: () => now});
+ await service.prepare();
+ const request = (...keys) => service.request(keys, () => completions++);
+ request('reimbursement_result');
+ request('reimbursement_result');
+ request('reimbursement_result', 'reimbursement_approval');
+ assert.deepEqual(prompts.map(p => [...p.tmplIds]), [['tmpl-r'], ['tmpl-a']]);
+ assert.equal(completions, 1);
+ prompts[0].fail();
+ prompts[1].success({'tmpl-a': 'reject'});
+ now = 599999;
+ request('reimbursement_result');
+ assert.equal(completions, 4);
+ now++;
+ request('reimbursement_result');
+ assert.equal(prompts.length, 3);
+});
+
+test('clearing the session allows an immediate prompt and ignores a late grant from the old account', async () => {
+ let clear, posts = 0, completions = 0;
+ const prompts = [];
+ const service = load({
+  onClear: fn => { clear = fn; },
+  request: async (url, method) => { if (method === 'POST') posts++; return state(); }
+ }, {requestSubscribeMessage: options => prompts.push(options)});
+ await service.prepare();
+ const request = () => service.request(['reimbursement_result'], () => completions++);
+ request();
+ clear();
+ await service.prepare();
+ request();
+ assert.equal(prompts.length, 2);
+ prompts[0].success({'tmpl-r': 'accept'});
+ assert.equal(posts, 0);
+ prompts[1].success({'tmpl-r': 'accept'});
+ assert.equal(posts, 1);
+ assert.equal(completions, 2);
 });

@@ -48,7 +48,7 @@ test('home approval entry precedes collection overview and reimbursement actions
  const wxml=fs.readFileSync(path.join(root,'pages/index/index.wxml'),'utf8');
  const overview=wxml.indexOf('class="home-card finance-card"'),entry=wxml.indexOf('class="home-banner approval-banner"'),forms=wxml.indexOf('class="home-card shortcuts"');
  assert.ok(entry>=0 && entry<overview && overview<forms);
- assert.match(wxml,/<view wx:if="{{canApprove}}" class="home-banner approval-banner" role="button" bindtap="approvals">/);
+ assert.match(wxml,/<view wx:if="{{canApprove}}" class="home-banner approval-banner" role="button" bindtap="approvals" hover-class="tap-active" hover-stay-time="120">/);
  for(const action of ['reimbursements','batchReimbursement','create','projects'])assert.ok(wxml.includes('bindtap="'+action+'"'));
 });
 test('approval cards foreground applicant and amount while preserving ordinary cards and detail navigation',()=>{

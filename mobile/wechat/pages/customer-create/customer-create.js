@@ -11,7 +11,7 @@ Page({
  level(e){if(!this.data.busy&&!this.data.savedId)this.setData({levelIndex:Number(e.detail.value),'draft.level':Number(e.detail.value)?this.data.levels[Number(e.detail.value)]:''});},
  nature(e){if(!this.data.busy)this.setData({natureIndex:Number(e.detail.value),'draft.customer_nature':Number(e.detail.value)?this.data.natures[Number(e.detail.value)]:''});},
  toggleMore(){this.setData({moreOpen:!this.data.moreOpen});},
- openSaved(){if(this.data.savedId)wx.redirectTo({url:'/pages/customer/customer?id='+encodeURIComponent(this.data.savedId),fail:()=>{if(!this.disposed)this.setData({error:'客户已保存，请返回客户列表查看，勿重复新增。'});}});},
+ openSaved(){if(this.data.savedId)u.redirect('/pages/customer/customer?id='+encodeURIComponent(this.data.savedId),()=>{if(!this.disposed)this.setData({error:'客户已保存，请返回客户列表查看，勿重复新增。'});});},
  async save(){
   if(this.data.busy||!b.canCreateCustomer(api.user()))return;
   if(this.data.savedId){this.openSaved();return;}

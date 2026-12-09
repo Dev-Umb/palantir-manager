@@ -126,8 +126,8 @@ Page({data:{id:'',local:[],task:null,busy:false,error:'',completed:0,totalBytes:
  showCompletion(batch){
   this.setData({local:[],preview:[],task:batch,handedOff:true,finishedCount:batch.total ?? batch.files?.length ?? this.data.completed,error:''});
  },
- drafts(){wx.redirectTo({url:'/pages/reimbursements/index?scope=drafts'});},
- another(){wx.redirectTo({url:'/pages/reimbursements/batch'});},
+ drafts(){u.redirect('/pages/reimbursements/index?scope=drafts');},
+ another(){u.redirect('/pages/reimbursements/batch');},
  togglePreview(){this.setData({expanded:!this.data.expanded});this.refreshPreview();},
  refreshPreview(){
   if(this.data.handedOff)return;
