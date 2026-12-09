@@ -52,3 +52,7 @@
 .draft-summary-row{display:flex;align-items:center;justify-content:space-between;gap:24rpx;padding:24rpx 0;border-bottom:1rpx solid #edf0f4}.draft-summary-money{flex-shrink:0;white-space:nowrap;font-weight:600}
 
 .submit-error{padding:16rpx 28rpx;color:#b54b40;background:#fff1ee;flex-shrink:0}
+
+.expense-line{margin-top:16rpx;padding-top:16rpx;border-top:1rpx solid #edf0f4}
+.oa .disclosure{margin:4rpx 0 0;text-align:left}
+.oa .invoice-actions{flex-wrap:wrap}
