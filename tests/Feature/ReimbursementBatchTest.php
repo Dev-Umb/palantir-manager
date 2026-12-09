@@ -20,6 +20,7 @@ use App\Models\ReimbursementWorkflow;
 use App\Models\Role;
 use App\Models\StoredAttachment;
 use App\Models\User;
+use App\Support\BusinessFileStorage;
 use App\Support\ReimbursementEvidenceRecognition;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -30,6 +31,8 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Laravel\Ai\Exceptions\RateLimitedException;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
@@ -120,6 +123,7 @@ class ReimbursementBatchTest extends TestCase
         $other = $this->recognized($batch, '交通费', false);
         $service = app(ReimbursementBatchService::class);
         $service->finish($batch);
+        $this->restoreHistoricalSibling($file, $other);
         $draft = ReimbursementDraft::findOrFail($file->fresh()->draft_id);
         ReimbursementUpload::whereKey($file->upload_id)->update(['evidence_status' => 'reviewed']);
         $this->actingAs($this->owner)->getJson('/reimbursements/drafts/'.$draft->id)
@@ -148,6 +152,7 @@ class ReimbursementBatchTest extends TestCase
         $failed = $this->recognized($batch, reviewed: false);
         $failed->update(['status' => 'failed']);
         app(ReimbursementBatchService::class)->finish($batch);
+        $this->restoreHistoricalSibling($recognized, $failed);
         $draft = ReimbursementDraft::findOrFail($recognized->fresh()->draft_id);
         $this->actingAs($this->owner)->deleteJson('/reimbursements/drafts/'.$draft->id, ['revision' => $draft->revision])->assertOk();
         $this->assertSame('attention', $batch->fresh()->status);
@@ -337,31 +342,55 @@ class ReimbursementBatchTest extends TestCase
         $this->assertSame('queued', $b->fresh()->status);
     }
 
-    public function test_splits_300_into_six_drafts_and_preserves_manual_edits_on_retry(): void
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_300_originals_share_one_editable_submittable_draft_and_late_results_append_once(): void
     {
+        $reviewer = User::factory()->create();
+        ReimbursementWorkflow::findOrFail(1)->update(['definition' => ['nodes' => [['name' => '审批', 'mode' => 'any', 'people' => [$reviewer->id]]], 'cc' => [], 'triggers' => []]]);
         $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+        $service = app(ReimbursementBatchService::class);
+        $totalSize = 0;
         for ($i = 0; $i < 300; $i++) {
-            $this->recognized($batch);
+            $file = $this->recognized($batch);
+            $partSize = intdiv(1073741824, 300) + ($i < 1073741824 % 300 ? 1 : 0);
+            $file->update(['size' => $partSize]);
+            $stored = StoredAttachment::findOrFail($file->upload->stored_attachment_id);
+            $stored->update(['size' => $partSize]);
+            $totalSize += $partSize;
+            if ($i === 298) {
+                $service->finish($batch);
+                $draft = ReimbursementDraft::sole();
+                $payload = $draft->payload;
+                $payload['note'] = '人工填写';
+                $payload['items'][0]['amount'] = '9.00';
+                $this->actingAs($this->owner)->putJson('/reimbursements/drafts/'.$draft->id, ['revision' => 1, 'payload' => $payload])->assertOk();
+            }
         }
-        $s = app(ReimbursementBatchService::class);
-        $s->finish($batch);
-        $this->assertDatabaseCount('reimbursement_drafts', 6);
-        foreach (ReimbursementDraft::all() as $d) {
-            $this->assertCount(50, $d->payload['items']);
-        }
-        $draft = ReimbursementDraft::first();
-        $p = $draft->payload;
-        $p['note'] = '人工填写';
-        $draft->update(['payload' => $p]);
-        $s->finish($batch);
-        $this->assertSame('人工填写', $draft->fresh()->payload['note']);
-        $this->recognized($batch);
-        $s->finish($batch);
-        $this->assertDatabaseCount('reimbursement_drafts', 7);
-        $this->assertDatabaseCount('reimbursement_notices', 0);
+        $this->assertSame(1073741824, $totalSize);
+        $service->finish($batch);
+        $service->finish($batch);
+        $draft = ReimbursementDraft::sole();
+        $this->assertSame(3, $draft->revision);
+        $this->assertStringNotContainsString('第', $draft->payload['title']);
+        $this->assertCount(300, $draft->payload['items']);
+        $this->assertSame('9.00', $draft->payload['items'][0]['amount']);
+        $this->assertSame('人工填写', $draft->payload['note']);
+        $this->assertSame(300, ReimbursementUpload::where('draft_id', $draft->id)->count());
+        $payload = [...$draft->payload, 'note' => '最终用途'];
+        $this->putJson('/reimbursements/drafts/'.$draft->id, ['revision' => 2, 'payload' => $payload])->assertConflict();
+        $this->putJson('/reimbursements/drafts/'.$draft->id, ['revision' => 3, 'payload' => $payload])->assertOk();
+        $submission = [...$payload, 'draft_id' => $draft->id, 'draft_revision' => 4, 'submission_key' => (string) Str::uuid()];
+        // Sizes come from stored attachment metadata. Separate tests exercise real storage integrity.
+        $this->mock(BusinessFileStorage::class)->shouldReceive('verify')->andReturnNull();
+        $stored->increment('size');
+        $this->postJson('/reimbursements', $submission)->assertUnprocessable()->assertJsonValidationErrors('items');
+        $stored->decrement('size');
+        $record = $this->postJson('/reimbursements', $submission)->assertCreated()->assertJsonCount(300, 'record.items')->json('record');
+        $this->getJson($record['zip_url'])->assertUnprocessable()->assertJsonPath('message', '发票合计超过 200 MB，请逐张下载。');
     }
 
-    public function test_partial_failure_keeps_success_and_separate_types_and_requires_review(): void
+    public function test_partial_failure_keeps_success_and_combines_types_and_requires_review(): void
     {
         $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
         $a = $this->recognized($batch, '住宿费', false);
@@ -369,7 +398,7 @@ class ReimbursementBatchTest extends TestCase
         $failed = ReimbursementBatchFile::factory()->create(['batch_id' => $batch->id, 'status' => 'failed']);
         $s = app(ReimbursementBatchService::class);
         $s->finish($batch);
-        $this->assertDatabaseCount('reimbursement_drafts', 2);
+        $this->assertDatabaseCount('reimbursement_drafts', 1);
         $this->assertSame('attention', $batch->fresh()->status);
         $draft = ReimbursementDraft::find($a->fresh()->draft_id);
         $this->actingAs($this->owner)->getJson('/reimbursements/drafts/'.$draft->id)->assertJsonPath('draft.batch_pending_review', 1);
@@ -470,7 +499,8 @@ class ReimbursementBatchTest extends TestCase
         $this->assertSame([], $presented['failed_names']);
         $this->recognized($batch, '住宿费');
         $service->finish($batch);
-        $this->assertCount(1, $draft->fresh()->payload['items']);
+        $this->assertCount(2, $draft->fresh()->payload['items']);
+        $this->assertSame([$upload->id], $draft->fresh()->payload['items'][0]['attachments']);
     }
 
     public function test_empty_recognition_with_real_issue_still_creates_manual_review_draft(): void
@@ -504,21 +534,20 @@ class ReimbursementBatchTest extends TestCase
             $file->update(['result' => ['type' => '住宿费', 'sources' => array_map(fn ($page) => ['id' => $page.'-1', 'page' => $page, 'description' => '住宿', 'amount' => '1.00', 'invoice_date' => null], range(1, $count))]]);
         }
         app(ReimbursementBatchService::class)->finish($batch);
-        $drafts = ReimbursementDraft::where('batch_id', $batch->id)->get();
-        $this->assertCount(2, $drafts);
-        $this->assertEqualsCanonicalizing([25, 30], $drafts->map(fn ($d) => count($d->payload['items']))->all());
-        $this->assertCount(1, array_unique(array_column($drafts[0]->payload['items'], 'attachments'), SORT_REGULAR));
+        $draft = ReimbursementDraft::where('batch_id', $batch->id)->sole();
+        $this->assertCount(55, $draft->payload['items']);
+        $this->assertCount(2, array_unique(array_column($draft->payload['items'], 'attachments'), SORT_REGULAR));
     }
 
     public function test_old_app_receives_safe_edit_notice_and_manual_types_remain_editable(): void
     {
-        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
-        $this->recognized($batch, '住宿费');
-        $this->recognized($batch, '差旅交通');
-        app(ReimbursementBatchService::class)->finish($batch);
-        foreach (ReimbursementDraft::all() as $draft) {
+        foreach (['住宿费', '差旅交通'] as $type) {
+            $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+            $this->recognized($batch, $type);
+            app(ReimbursementBatchService::class)->finish($batch);
+            $draft = ReimbursementDraft::where('batch_id', $batch->id)->sole();
             $response = $this->actingAs($this->owner)->withHeader('User-Agent', 'Dart/3.10 (dart:io)')->getJson('/reimbursements/drafts/'.$draft->id);
-            if ($draft->payload['type'] === '住宿费') {
+            if ($type === '住宿费') {
                 $response->assertStatus(409)->assertJsonFragment(['message' => '此草稿使用新增报销类型，请在小程序中编辑并提交。']);
             } else {
                 $response->assertOk();
@@ -551,10 +580,24 @@ class ReimbursementBatchTest extends TestCase
             ->assertJsonPath('records.data.0.draft_count', 0)->assertJsonPath('records.data.0.manual_names', []);
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_300_small_pdfs_schedule_25_text_groups_without_duplicate_handoff(): void
     {
         $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id]);
-        $ids = ReimbursementBatchFile::factory()->count(300)->create(['batch_id' => $batch->id, 'status' => 'uploaded'])->modelKeys();
+        $contents = str_pad("%PDF-1.4\n", 700 * 1024, ' ');
+        $files = collect(range(1, 300))->map(fn ($n) => ['id' => (string) Str::uuid(), 'name' => $n.'.pdf', 'size' => strlen($contents), 'mime' => 'application/pdf'])->all();
+        $url = '/reimbursements/batches/'.$batch->id;
+        $this->actingAs($this->owner)->postJson('/reimbursements/batches', ['id' => $batch->id, 'files' => $files])->assertCreated();
+        $disk = Storage::disk('local');
+        foreach (ReimbursementBatchFile::all() as $file) {
+            $disk->put($file->object_key.'.upload', $contents);
+        }
+        $ids = array_column($files, 'id');
+        foreach (array_chunk($ids, 30) as $group) {
+            $response = $this->postJson($url.'/files/bulk-confirm', ['files' => $group])->assertOk();
+            $this->assertCount(30, collect($response->json('files'))->where('confirmed', true));
+        }
         $service = app(ReimbursementBatchService::class);
         $service->start($batch, $ids);
         $service->start($batch, $ids);
@@ -563,6 +606,22 @@ class ReimbursementBatchTest extends TestCase
         $this->assertEqualsCanonicalizing($ids, $jobs->flatMap(fn ($job) => $job->fileIds)->all());
         Queue::assertNotPushed(ProcessReimbursementInvoice::class);
         Queue::assertNotPushed(NotifyReimbursementDraftsReady::class);
+        $result = ['status' => 'completed', 'items' => [['id' => '1-1', 'page' => 1, 'type' => '差旅交通', 'category' => '交通费', 'description' => '客票', 'amount' => '1.00']], 'issues' => []];
+        $recognizer = $this->mock(ReimbursementEvidenceRecognition::class);
+        $recognizer->shouldReceive('recognizeTextGroup')->times(25)->andReturnUsing(fn ($attachments) => array_fill_keys(array_keys($attachments), $result));
+        foreach ($jobs as $job) {
+            $job->handle($recognizer, $service);
+        }
+        $draft = ReimbursementDraft::sole();
+        $this->assertCount(300, $draft->payload['items']);
+        $reviewer = User::factory()->create();
+        ReimbursementWorkflow::findOrFail(1)->update(['definition' => ['nodes' => [['name' => '审批', 'mode' => 'any', 'people' => [$reviewer->id]]], 'cc' => [], 'triggers' => []]]);
+        $payload = [...$draft->payload, 'note' => '出差'];
+        $payload['items'][299]['amount'] = '2.50';
+        $this->putJson('/reimbursements/drafts/'.$draft->id, ['revision' => 1, 'payload' => $payload])->assertOk();
+        $this->postJson('/reimbursements', [...$payload, 'submission_key' => (string) Str::uuid(), 'draft_id' => $draft->id, 'draft_revision' => 2])
+            ->assertCreated()->assertJsonCount(300, 'record.items')->assertJsonPath('record.total_cents', 30150);
+
     }
 
     public function test_provider_busy_defers_only_remaining_files_without_switching_modes(): void
@@ -753,7 +812,7 @@ class ReimbursementBatchTest extends TestCase
         $job->handle(app(WechatClient::class));
         $job->handle(app(WechatClient::class));
         Http::assertSentCount(2);
-        Http::assertSent(fn ($request) => str_contains($request->url(), '/subscribe/send') && $request['touser'] === 'owner' && $request['miniprogram_state'] === 'trial' && $request['page'] === 'pages/login/login?notice=drafts' && str_contains($request['data']['thing5']['value'], '2份'));
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/subscribe/send') && $request['touser'] === 'owner' && $request['miniprogram_state'] === 'trial' && $request['page'] === 'pages/login/login?notice=drafts' && str_contains($request['data']['thing5']['value'], '1份'));
         $this->assertSame('sent', $batch->fresh()->draft_notice_status);
         $this->assertDatabaseCount('reimbursements', 0);
     }
@@ -764,5 +823,47 @@ class ReimbursementBatchTest extends TestCase
         $this->actingAs($this->owner)->getJson('/reimbursements/batches')->assertStatus(503);
         config(['reimbursements.batch_enabled' => true]);
         $this->actingAs(User::factory()->create())->getJson('/reimbursements/batches')->assertForbidden();
+    }
+
+    private function restoreHistoricalSibling(ReimbursementBatchFile $original, ReimbursementBatchFile $siblingFile): void
+    {
+        $draft = ReimbursementDraft::findOrFail($original->fresh()->draft_id);
+        [$siblingItems, $originalItems] = collect($draft->payload['items'])->partition(fn ($row) => in_array($siblingFile->upload_id, $row['attachments'], true));
+        $sibling = $draft->replicate();
+        $sibling->fill(['id' => (string) Str::uuid(), 'payload' => [...$draft->payload, 'items' => $siblingItems->values()->all()]])->save();
+        $draft->update(['payload' => [...$draft->payload, 'items' => $originalItems->values()->all()]]);
+        $siblingFile->update(['draft_id' => $sibling->id]);
+        ReimbursementUpload::whereKey($siblingFile->upload_id)->update(['draft_id' => $sibling->id]);
+    }
+
+    public function test_more_than_500_candidates_stay_in_one_draft_with_all_originals(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+        $service = app(ReimbursementBatchService::class);
+        $ids = [];
+        foreach ([100, 100, 100, 100, 100, 1] as $count) {
+            $file = $this->recognized($batch);
+            $ids[] = $file->upload_id;
+            $items = array_map(fn ($n) => ['id' => '1-'.$n, 'page' => 1, 'description' => '交通', 'amount' => '1.00'], range(1, $count));
+            $service->recordRecognition($file, $file->upload, ['status' => 'completed', 'items' => $items, 'issues' => []]);
+        }
+        $service->finish($batch);
+        $draft = ReimbursementDraft::sole();
+        $this->assertCount(501, $draft->payload['items']);
+        $this->assertEqualsCanonicalizing($ids, collect($draft->payload['items'])->pluck('attachments.0')->unique()->values()->all());
+    }
+
+    public function test_single_original_can_supply_100_items_but_not_101(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+        $file = $this->recognized($batch);
+        $items = array_map(fn ($n) => ['id' => '1-'.$n, 'page' => 1, 'description' => '交通', 'amount' => '1.00'], range(1, 100));
+        $result = ['status' => 'completed', 'items' => $items, 'issues' => []];
+        $service = app(ReimbursementBatchService::class);
+        $service->recordRecognition($file, $file->upload, $result);
+        $service->finish($batch);
+        $this->assertCount(100, ReimbursementDraft::sole()->payload['items']);
+        $this->expectException(\UnexpectedValueException::class);
+        $service->recordRecognition($file, $file->upload, [...$result, 'items' => [...$items, $items[0]]]);
     }
 }

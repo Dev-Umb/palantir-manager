@@ -57,7 +57,7 @@ class ProcessReimbursementInvoiceGroup implements ShouldQueue
         $waiting = [];
         $visualGroup = [];
         foreach ($files as $file) {
-            if (! isset($results[$file->id]) || count($results[$file->id]['items']) > 50) {
+            if (! isset($results[$file->id]) || count($results[$file->id]['items']) > ReimbursementBatchService::MAX_FILE_ITEMS) {
                 if ($busy) {
                     $waiting[] = $file->id;
                 } elseif ($this->textFirst && $file->size <= 2 * 1024 * 1024) {

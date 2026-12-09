@@ -7,12 +7,15 @@ use App\Actions\ReimbursementService;
 use App\Http\Requests\SaveReimbursementDraftRequest;
 use App\Http\Requests\SaveReimbursementWorkflowRequest;
 use App\Http\Requests\SubmitReimbursementRequest;
+use App\Models\ProjectNotification;
+use App\Models\ReimbursementBatchFile;
 use App\Models\ReimbursementDraft;
 use App\Models\ReimbursementNotice;
 use App\Models\ReimbursementUpload;
 use App\Models\ReimbursementVersion;
 use App\Models\ReimbursementWorkflow;
 use App\Models\StoredAttachment;
+use App\Models\TenderNotification;
 use App\Models\User;
 use App\Support\BusinessFileStorage;
 use App\Support\InvoicePdfRecognition;
@@ -113,6 +116,39 @@ class ReimbursementController extends Controller
         return ['capabilities' => ['submit' => $request->user()->canDo('reimbursements.submit'), 'manage' => $request->user()->canDo('reimbursements.manage'), 'configure' => $request->user()->canDo('reimbursements.configure')]];
     }
 
+    public function workspace(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        $drafts = ReimbursementDraft::where('user_id', $user->id)->whereNull('version_id')
+            ->where(fn ($q) => $q->whereNull('batch_id')->orWhereJsonLength('payload->items', '>', 0));
+        $ai = (clone $drafts)->whereNotNull('batch_id');
+        $approvalCount = 0;
+        $approvalCents = 0;
+        $latestApproval = null;
+        if ($user->roles()->where('name', 'admin')->exists()) {
+            foreach ($this->service->actionableApprovals($user) as $version) {
+                $latestApproval ??= ['owner' => User::whereKey($version->user_id)->value('name'), 'title' => $version->title, 'total_cents' => $version->total_cents];
+                $approvalCount++;
+                $approvalCents += $version->total_cents;
+            }
+        }
+        $pending = ReimbursementVersion::where('user_id', $user->id)->where('status', 'pending')
+            ->whereExists(fn ($q) => $q->selectRaw('1')->from('reimbursements')->whereColumn('reimbursements.id', 'reimbursement_versions.reimbursement_id')->whereColumn('latest_version', 'reimbursement_versions.number'));
+        $unread = ReimbursementNotice::where('user_id', $user->id)->whereNotLike('event', 'progress:%')->whereNotLike('event', 'approval:%:%')->whereNull('read_at')->count()
+            + (clone $ai)->whereNull('viewed_at')->count()
+            + ProjectNotification::where('user_id', $user->id)->whereNull('read_at')->count()
+            + TenderNotification::where('user_id', $user->id)->whereNull('read_at')->count();
+
+        $aiCount = $ai->count();
+
+        return response()->json(['drafts' => $drafts->count(), 'ai_drafts' => $aiCount, 'unread_drafts' => (clone $ai)->whereNull('viewed_at')->count(),
+            'pending' => (clone $pending)->count(), 'pending_cents' => (int) $pending->sum('total_cents'),
+            'latest_title' => (clone $drafts)->latest('updated_at')->first(['payload'])?->payload['title'] ?? null,
+            'single_ai_id' => $aiCount === 1 ? (clone $ai)->value('id') : null,
+            'latest_approval' => $latestApproval,
+            'manual_originals' => ReimbursementBatchFile::whereIn('draft_id', (clone $ai)->select('id'))->whereIn('upload_id', ReimbursementUpload::whereIn('evidence_status', ['attention', 'failed'])->select('id'))->count(), 'unread' => $unread, 'approvals' => $approvalCount, 'approval_cents' => $approvalCents, 'batch_enabled' => (bool) config('reimbursements.batch_enabled')]);
+    }
+
     public function options(Request $request): JsonResponse
     {
         return response()->json(['users' => User::whereDoesntHave('roles', fn ($q) => $q->where('name', 'timebook_operator'))->orderBy('name')->get(['id', 'name']), 'types' => config('reimbursements.types'), 'draft_notice_template' => config('wechat.notify.enabled') ? config('wechat.notify.templates.reimbursement_result.id') : null, 'batch_enabled' => (bool) config('reimbursements.batch_enabled'), 'wechat_template' => config('wechat.notify.templates.reimbursement_result.id'), ...$this->capabilities($request)]);
@@ -148,6 +184,12 @@ class ReimbursementController extends Controller
 
     public function decide(Request $request, ReimbursementVersion $version): JsonResponse
     {
+        if ($request->session()->get('miniapp_authenticated')
+            || parse_url((string) $request->header('Referer'), PHP_URL_HOST) === 'servicewechat.com'
+            || str_contains((string) $request->userAgent(), 'MiniProgramEnv/')) {
+            abort_unless($request->user()->roles()->where('name', 'admin')->exists(), 403);
+        }
+
         $data = $request->validate(['node_index' => ['required', 'integer', 'min:0'], 'decision' => ['required', Rule::in(['approve', 'reject'])], 'note' => ['required_if:decision,reject', 'nullable', 'string', 'max:2000']]);
         $this->service->authorizeVersion($request->user(), $version);
         $version = $this->service->decide($request->user(), $version, $data);
@@ -207,11 +249,11 @@ class ReimbursementController extends Controller
         if (! $request->filled('draft_context')) {
             return $this->storeUpload($request);
         }
-        $request->validate(['draft_context' => ['required', 'string', 'max:100000']]);
+        $request->validate(['draft_context' => ['required', 'string', 'max:1000000']]);
         $context = json_decode($request->string('draft_context'), true);
         $context = Validator::make(is_array($context) ? $context : [], [
             ...SaveReimbursementDraftRequest::draftRules(),
-            'id' => ['required', 'uuid'], 'operation' => ['required', 'uuid'], 'item' => ['required', 'integer', 'min:0', 'max:49'],
+            'id' => ['required', 'uuid'], 'operation' => ['required', 'uuid'], 'item' => ['required', 'integer', 'min:0', 'max:'.(config('reimbursements.max_items') - 1)],
         ])->validate();
         abort_unless(isset($context['payload']['items'][$context['item']]), 422);
         $uploaded = null;
