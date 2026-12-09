@@ -3,6 +3,7 @@
 namespace App\Actions;
 
 use App\Models\Reimbursement;
+use App\Models\ReimbursementBatch;
 use App\Models\ReimbursementBatchFile;
 use App\Models\ReimbursementDraft;
 use App\Models\ReimbursementUpload;
@@ -15,6 +16,8 @@ use Illuminate\Validation\ValidationException;
 
 class ReimbursementDraftService
 {
+    public function __construct(private ReimbursementBatchService $batches) {}
+
     public function authorize(User $actor, ReimbursementDraft $draft): void
     {
         abort_unless(! $actor->isTimebookOperator() && $actor->id === $draft->user_id, 403);
@@ -73,6 +76,9 @@ class ReimbursementDraftService
             abort_if($draft->version_id !== null, 409, '草稿已提交，不能删除。');
             abort_unless($draft->revision === $revision, 409, '草稿已更新，请刷新后再删除。');
             $draft->delete();
+            if ($draft->batch_id !== null) {
+                $this->batches->syncStatus(ReimbursementBatch::findOrFail($draft->batch_id));
+            }
         });
     }
 
@@ -94,6 +100,11 @@ class ReimbursementDraftService
         $manualCount = $draft->batch_id ? collect($payload['items'])->filter(fn ($row) => empty($row['amount'])
             || collect($row['attachments'])->contains(fn ($file) => in_array($file['evidence_status'], ['attention', 'failed'], true)))->count() : 0;
 
-        return ['manual_review_count' => $manualCount, 'unread' => $draft->batch_id !== null && $draft->viewed_at === null, 'batch_issues' => $draft->batch_id ? ReimbursementBatchFile::whereIn('upload_id', $ids)->where('reviewed', false)->get()->flatMap(fn ($f) => collect($f->issues ?? [])->map(fn ($issue) => $f->name.'：'.$issue))->all() : [], 'batch_id' => $draft->batch_id, 'batch_pending_review' => $draft->batch_id ? ReimbursementBatchFile::where('draft_id', $draft->id)->whereIn('status', ['recognized', 'failed'])->where('reviewed', false)->count() : 0, 'source_version_id' => empty($payload['reimbursement_id']) ? null : ReimbursementVersion::where('reimbursement_id', $payload['reimbursement_id'])->where('number', $payload['expected_version'])->value('id'), 'id' => $draft->id, 'revision' => $draft->revision, 'payload' => $payload, 'updated_at' => $draft->updated_at->toISOString(), 'url' => route('reimbursements.drafts.show', $draft->id, false)];
+        $batchIssues = $draft->batch_id ? ReimbursementBatchFile::whereIn('upload_id', $ids)->awaitingReview()
+            ->get(['name', 'issues'])->flatMap(fn ($file) => collect($file->issues ?? [])->map(fn ($issue) => $file->name.'：'.$issue))->all() : [];
+        $batchPendingReview = $draft->batch_id ? ReimbursementBatchFile::where('draft_id', $draft->id)
+            ->whereIn('status', ['recognized', 'failed'])->awaitingReview()->count() : 0;
+
+        return ['manual_review_count' => $manualCount, 'unread' => $draft->batch_id !== null && $draft->viewed_at === null, 'batch_issues' => $batchIssues, 'batch_id' => $draft->batch_id, 'batch_pending_review' => $batchPendingReview, 'source_version_id' => empty($payload['reimbursement_id']) ? null : ReimbursementVersion::where('reimbursement_id', $payload['reimbursement_id'])->where('number', $payload['expected_version'])->value('id'), 'id' => $draft->id, 'revision' => $draft->revision, 'payload' => $payload, 'updated_at' => $draft->updated_at->toISOString(), 'url' => route('reimbursements.drafts.show', $draft->id, false)];
     }
 }

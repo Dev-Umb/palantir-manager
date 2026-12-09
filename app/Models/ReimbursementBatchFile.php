@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class ReimbursementBatchFile extends Model
 {
@@ -14,6 +15,17 @@ class ReimbursementBatchFile extends Model
     protected $fillable = ['id', 'batch_id', 'name', 'disk', 'object_key', 'size', 'mime', 'status', 'sha256', 'upload_id', 'draft_id', 'result', 'issues', 'reviewed', 'error'];
 
     protected $attributes = ['status' => 'uploading', 'reviewed' => false];
+
+    public function upload(): BelongsTo
+    {
+        return $this->belongsTo(ReimbursementUpload::class);
+    }
+
+    public function scopeAwaitingReview(Builder $query): Builder
+    {
+        return $query->where('reviewed', false)
+            ->whereDoesntHave('upload', fn (Builder $upload) => $upload->where('evidence_status', 'reviewed'));
+    }
 
     public function scopeAvailableForDraft(Builder $query): Builder
     {

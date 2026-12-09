@@ -2,9 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Actions\ReimbursementBatchService;
 use App\Jobs\RecognizeReimbursementEvidence;
+use App\Models\ReimbursementBatch;
+use App\Models\ReimbursementBatchFile;
 use App\Models\ReimbursementUpload;
 use App\Models\StoredAttachment;
+use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -58,13 +62,19 @@ class ReimbursementEvidenceController extends Controller
         return $this->show($request, $upload->fresh());
     }
 
-    public function review(Request $request, ReimbursementUpload $upload): JsonResponse
+    public function review(Request $request, ReimbursementUpload $upload, ReimbursementBatchService $batches): JsonResponse
     {
         $this->access($request, $upload);
-        DB::transaction(function () use ($upload): void {
+        DB::transaction(function () use ($upload, $batches): void {
+            User::whereKey($upload->user_id)->lockForUpdate()->firstOrFail();
             $upload = ReimbursementUpload::lockForUpdate()->findOrFail($upload->id);
             abort_if($upload->reimbursement_id !== null || in_array($upload->evidence_status, ['queued', 'processing'], true), 409);
             $upload->forceFill(['evidence_status' => 'reviewed'])->save();
+            $files = ReimbursementBatchFile::where('upload_id', $upload->id);
+            $files->update(['reviewed' => true]);
+            foreach (ReimbursementBatch::whereIn('id', $files->select('batch_id'))->orderBy('id')->get() as $batch) {
+                $batches->syncStatus($batch);
+            }
         });
 
         return $this->show($request, $upload->fresh());
