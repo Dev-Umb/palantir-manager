@@ -266,6 +266,13 @@ class ReimbursementEvidenceTest extends TestCase
         $this->assertSame('15.00', $reader->local($source, $recognizer)['items'][0]['amount']);
         $this->assertNull($reader->local(str_replace('成品油', '住宿服务', $source), $recognizer));
         $this->assertNull($reader->local($source.' 作废', $recognizer));
+        foreach (['*汽油*95号' => '加油费', '*生产生活服务*通行费' => '高速费', '*印刷品*名片' => '办公采购', '*交通运输服务*客运服务' => '差旅交通'] as $item => $type) {
+            $this->assertSame($type, $reader->local(str_replace('*成品油*汽油', $item, $source), $recognizer)['items'][0]['type']);
+        }
+        $this->assertNull($reader->local(str_replace('*成品油*汽油', '*其他电池*电瓶', $source), $recognizer));
+        $rail = '电子发票（铁路电子客票） 发票号码：１２３４５６７８９０１２３４５６７８９０ 开票日期：２０２６年１０月２４日 票价：￥２２．００';
+        $this->assertSame('22.00', $reader->local($rail, $recognizer)['items'][0]['amount']);
+        $this->assertNull($reader->local($rail.' 退票', $recognizer));
         $this->assertNull($reader->local($source.$source, $recognizer));
         config(['ai.providers.aimon.key' => 'test', 'ai.providers.aimon.url' => 'https://local.test/v1']);
         $valid = ['items' => [$this->candidate(['number' => '12345678', 'amount' => '15.00'])], 'page_issues' => []];

@@ -12,10 +12,24 @@ class BatchInvoiceTextRecognition
 
     public function local(string $text, ReimbursementEvidenceRecognition $recognizer): ?array
     {
+        $text = mb_convert_kana($text, 'as', 'UTF-8');
+        if (preg_match('/红字|作废|负数|退款|外币|美元|USD|EUR|港币|HKD/iu', $text)) {
+            return null;
+        }
+        if (preg_match('/电子发票[（(]铁路电子客票[)）]/u', $text)) {
+            if (preg_match('/退票|改签|手续费/u', $text)
+                || preg_match_all('/票价\s*[:：]\s*[¥￥]\s*([0-9]{1,7}\.[0-9]{2})(?![0-9])/u', $text, $fares) !== 1
+                || preg_match_all('/发票号码\s*[:：]\s*([0-9]{20})(?![0-9])/u', $text, $numbers) !== 1
+                || ! preg_match('/开票日期\s*[:：]\s*(\d{4})年(\d{1,2})月(\d{1,2})日/u', $text, $date)
+                || ! checkdate((int) $date[2], (int) $date[3], (int) $date[1]) || (float) $fares[1][0] <= 0) {
+                return null;
+            }
+
+            return $this->invoice($recognizer, '差旅交通', '铁路客票', $fares[1][0], $numbers[1][0], sprintf('%04d-%02d-%02d', $date[1], $date[2], $date[3]));
+        }
         $fields = $this->parser->parse($text)['fields'];
         if (! $fields['total_cents'] || $fields['total_cents'] > 999999999 || ! $fields['invoice_date'] || ! $fields['seller'] || ! $fields['invoice_number']
             || ! preg_match('/电子发票|增值税.*发票/u', $text)
-            || preg_match('/红字|作废|负数|退款|外币|美元|USD|EUR|港币|HKD/iu', $text)
             || ! preg_match('/[￥¥]|人民币/u', $text)) {
             return null;
         }
@@ -23,10 +37,11 @@ class BatchInvoiceTextRecognition
         $types = [];
         foreach ($lines as [, $category, $item]) {
             $type = match (true) {
-                str_contains($category, '成品油') && preg_match('/汽油|柴油/u', $item) => '加油费',
+                in_array($category, ['汽油', '乙醇汽油', '柴油'], true) || (str_contains($category, '成品油') && preg_match('/汽油|柴油/u', $item)) => '加油费',
                 str_contains($category, '电信服务') => '话费',
-                preg_match('/经营租赁|交通运输/u', $category) && str_contains($item, '通行费') => '高速费',
+                preg_match('/生产生活服务|经营租赁|交通运输/u', $category) && preg_match('/通行费|高速公路/u', $item) => '高速费',
                 preg_match('/运输服务|交通运输/u', $category) && preg_match('/客运|旅客运输|客票/u', $item) => '差旅交通',
+                $category === '印刷品' && str_contains($item, '名片') => '办公采购',
                 default => null,
             };
             if (! $type) {
@@ -38,9 +53,15 @@ class BatchInvoiceTextRecognition
             return null;
         }
         $cents = $fields['total_cents'];
-        $candidate = ['page' => 1, 'region' => '整页', 'kind' => 'invoice', 'status' => 'issued', 'type' => array_key_first($types),
-            'amount' => sprintf('%d.%02d', intdiv($cents, 100), $cents % 100), 'currency' => 'CNY', 'date' => $fields['invoice_date'],
-            'number' => $fields['invoice_number'], 'description' => reset($types), 'uncertain' => false, 'warnings' => []];
+
+        return $this->invoice($recognizer, array_key_first($types), reset($types), sprintf('%d.%02d', intdiv($cents, 100), $cents % 100), $fields['invoice_number'], $fields['invoice_date']);
+    }
+
+    private function invoice(ReimbursementEvidenceRecognition $recognizer, string $type, string $description, string $amount, string $number, string $date): array
+    {
+        $candidate = ['page' => 1, 'region' => '整页', 'kind' => 'invoice', 'status' => 'issued', 'type' => $type,
+            'amount' => $amount, 'currency' => 'CNY', 'date' => $date, 'number' => $number,
+            'description' => $description, 'uncertain' => false, 'warnings' => []];
 
         return $this->result($recognizer->normalize(['items' => [$candidate], 'page_issues' => []], [1]), 1, 'local');
     }
@@ -77,7 +98,7 @@ class BatchInvoiceTextRecognition
             if (! $value['items'] || $value['issues'] || collect($value['items'])->contains(fn ($item) => $item['amount'] === null)) {
                 continue;
             }
-            $source = implode("\n", $pages);
+            $source = mb_convert_kana(implode("\n", $pages), 'as', 'UTF-8');
             $figures = preg_replace('/[,，]/u', '', $source);
             if (collect($value['items'])->contains(fn ($item) => ! preg_match('/(?<![0-9.])'.preg_quote($item['original_amount'], '/').'(?![0-9.])/', $figures))) {
                 continue;
