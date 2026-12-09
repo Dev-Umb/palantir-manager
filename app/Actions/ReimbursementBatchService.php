@@ -12,6 +12,7 @@ use App\Models\ReimbursementUpload;
 use App\Models\StoredAttachment;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -175,9 +176,7 @@ class ReimbursementBatchService
                     ReimbursementUpload::whereKey($chunk->pluck('upload_id'))->update(['draft_id' => $draft->id]);
                 }
             }
-            $batch->update(['status' => $this->files($batch)->where(function ($q) {
-                $q->where('status', 'failed')->orWhere(fn ($q) => $q->where('status', 'recognized')->where('reviewed', false));
-            })->exists() ? 'attention' : 'completed']);
+            $batch->update(['status' => $this->finishedStatus($batch)]);
             if ($batch->draft_notice_status === 'waiting' && $pending->isNotEmpty()) {
                 $batch->forceFill(['draft_notice_status' => 'pending'])->save();
                 NotifyReimbursementDraftsReady::dispatch($batch->id)->afterCommit();
@@ -185,19 +184,53 @@ class ReimbursementBatchService
         });
     }
 
+    private function activeDraftIds(ReimbursementBatch $batch): Collection
+    {
+        return ReimbursementDraft::where('batch_id', $batch->id)->whereNull('version_id')
+            ->whereJsonLength('payload->items', '>', 0)->pluck('id');
+    }
+
+    private function outstandingFiles(ReimbursementBatch $batch, Collection $activeDraftIds): Builder
+    {
+        return $this->files($batch)->where(function (Builder $files) use ($activeDraftIds): void {
+            $files->where(fn (Builder $unassigned) => $unassigned->where('status', 'failed')->whereNull('draft_id'))
+                ->orWhere(fn (Builder $assigned) => $assigned->whereIn('draft_id', $activeDraftIds)
+                    ->whereIn('status', ['failed', 'recognized'])->awaitingReview());
+        });
+    }
+
+    private function finishedStatus(ReimbursementBatch $batch): string
+    {
+        return $this->outstandingFiles($batch, $this->activeDraftIds($batch))->exists() ? 'attention' : 'completed';
+    }
+
+    public function syncStatus(ReimbursementBatch $batch): void
+    {
+        DB::transaction(function () use ($batch): void {
+            $locked = ReimbursementBatch::lockForUpdate()->findOrFail($batch->id);
+            if ($locked->status === 'attention' && $this->finishedStatus($locked) === 'completed') {
+                $locked->update(['status' => 'completed']);
+            }
+        });
+    }
+
     public function present(ReimbursementBatch $batch, bool $details = true): array
     {
-        $files = $this->files($batch)->orderBy('created_at')->get(['id', 'name', 'size', 'mime', 'status', 'draft_id']);
+        $activeDraftIds = $this->activeDraftIds($batch);
+        $files = $this->files($batch)->orderBy('created_at')->get(['id', 'name', 'size', 'mime', 'status', 'draft_id', 'reviewed', 'upload_id']);
+        $outstanding = $files->only($this->outstandingFiles($batch, $activeDraftIds)->pluck('id')->all());
+        $status = ! in_array($batch->status, ['uploading', 'processing'], true) && $outstanding->isEmpty()
+            ? 'completed' : $batch->status;
 
         return [
-            'id' => $batch->id, 'status' => $batch->status, 'created_at' => $batch->created_at->toISOString(),
+            'id' => $batch->id, 'status' => $status, 'created_at' => $batch->created_at->toISOString(),
             'total' => $files->where('status', '!=', 'excluded')->count(),
             'uploaded' => $files->where('status', 'uploaded')->count(),
             'processed' => $files->whereIn('status', ['recognized', 'failed'])->count(),
-            'draft_count' => ReimbursementDraft::where('batch_id', $batch->id)->whereJsonLength('payload->items', '>', 0)->count(),
+            'draft_count' => $activeDraftIds->count(),
             'draft_notice_requested' => $batch->draft_notice_status !== null,
-            'failed_names' => $files->where('status', 'failed')->whereNull('draft_id')->pluck('name')->values()->all(),
-            'manual_names' => $files->where('status', 'failed')->whereNotNull('draft_id')->pluck('name')->values()->all(),
+            'failed_names' => $outstanding->whereNull('draft_id')->pluck('name')->values()->all(),
+            'manual_names' => $outstanding->where('status', 'failed')->whereNotNull('draft_id')->pluck('name')->values()->all(),
             'files' => $details ? $files->map(fn ($file) => $file->only(['id', 'name', 'size', 'mime', 'status']))->all() : [],
         ];
     }

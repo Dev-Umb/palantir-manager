@@ -4,6 +4,7 @@ namespace App\Actions;
 
 use App\Models\AuditLog;
 use App\Models\Reimbursement;
+use App\Models\ReimbursementBatch;
 use App\Models\ReimbursementBatchFile;
 use App\Models\ReimbursementDraft;
 use App\Models\ReimbursementNotice;
@@ -23,6 +24,8 @@ use Illuminate\Validation\ValidationException;
 
 class ReimbursementService
 {
+    public function __construct(private ReimbursementBatchService $batches) {}
+
     public function visible(User $user): Builder
     {
         $query = ReimbursementVersion::query();
@@ -186,6 +189,9 @@ class ReimbursementService
             ]);
             ReimbursementUpload::whereIn('id', $allIds)->update(['reimbursement_id' => $request->id]);
             $draft?->update(['version_id' => $version->id]);
+            if ($draft?->batch_id !== null) {
+                $this->batches->syncStatus(ReimbursementBatch::findOrFail($draft->batch_id));
+            }
             $this->grant($version, [$actor->id], 'owner');
             $this->grant($version, collect($flow['nodes'])->flatMap(fn ($node) => array_column($node['people'], 'id'))->unique()->all(), 'approver');
             if ($version->wechat_subscribed) {

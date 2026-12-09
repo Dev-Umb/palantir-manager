@@ -59,18 +59,107 @@ class ReimbursementBatchTest extends TestCase
     public function test_deleted_batch_draft_stays_deleted_and_keeps_invoice_links(): void
     {
         $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
-        $file = $this->recognized($batch);
+        $file = $this->recognized($batch, reviewed: false);
+        $file->update(['status' => 'failed']);
         $service = app(ReimbursementBatchService::class);
         $service->finish($batch);
         $draft = ReimbursementDraft::where('batch_id', $batch->id)->firstOrFail();
+        $this->assertSame('attention', $batch->fresh()->status);
         $this->actingAs($this->owner)->deleteJson('/reimbursements/drafts/'.$draft->id, ['revision' => $draft->revision])->assertOk();
+        $this->assertSame('completed', $batch->fresh()->status);
+        $this->getJson('/reimbursements/batches')->assertOk()->assertJsonPath('records.data.0.status', 'completed')
+            ->assertJsonPath('records.data.0.draft_count', 0)->assertJsonPath('records.data.0.manual_names', []);
         $service->finish($batch);
+        $this->assertSame('completed', $batch->fresh()->status);
         $this->getJson('/reimbursements/drafts')->assertJsonCount(0, 'records.data');
         $this->getJson('/reimbursements/notices')->assertJsonCount(0, 'aiDraftNotices.data');
         $this->assertSame(0, $service->present($batch)['draft_count']);
         $this->assertSame(1, ReimbursementDraft::withTrashed()->where('batch_id', $batch->id)->count());
         $this->assertSame($draft->id, $file->fresh()->draft_id);
         $this->assertSame($draft->id, ReimbursementUpload::findOrFail($file->upload_id)->draft_id);
+    }
+
+    public function test_reviewing_each_original_clears_the_draft_and_completes_the_batch(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+        $failed = $this->recognized($batch, '其他', false);
+        $failed->update(['name' => '损坏.pdf', 'status' => 'failed']);
+        $recognized = $this->recognized($batch, '其他', false);
+        app(ReimbursementBatchService::class)->finish($batch);
+        $draft = ReimbursementDraft::sole();
+        $this->actingAs($this->owner)->getJson('/reimbursements/batches/'.$batch->id)
+            ->assertJsonPath('batch.manual_names', ['损坏.pdf'])->assertJsonPath('batch.status', 'attention');
+        $this->getJson('/reimbursements/drafts/'.$draft->id)->assertJsonPath('draft.batch_pending_review', 2);
+
+        $this->postJson('/reimbursements/uploads/'.$failed->upload_id.'/evidence/review')->assertOk();
+        $this->assertTrue($failed->fresh()->reviewed);
+        $this->getJson('/reimbursements/batches/'.$batch->id)
+            ->assertJsonPath('batch.manual_names', [])->assertJsonPath('batch.status', 'attention');
+        $this->getJson('/reimbursements/drafts/'.$draft->id)->assertJsonPath('draft.batch_pending_review', 1)
+            ->assertJsonPath('draft.batch_issues', [$recognized->name.'：请核对']);
+
+        $this->postJson('/reimbursements/uploads/'.$recognized->upload_id.'/evidence/review')->assertOk();
+        $this->postJson('/reimbursements/uploads/'.$recognized->upload_id.'/evidence/review')->assertOk();
+        $this->assertTrue($recognized->fresh()->reviewed);
+        $this->assertSame('completed', $batch->fresh()->status);
+        $this->getJson('/reimbursements/drafts/'.$draft->id)->assertJsonPath('draft.batch_pending_review', 0)
+            ->assertJsonPath('draft.batch_issues', []);
+        $this->getJson('/reimbursements/batches')->assertJsonPath('records.data.0.status', 'completed')
+            ->assertJsonPath('records.data.0.draft_count', 1)->assertJsonPath('records.data.0.manual_names', []);
+    }
+
+    public function test_historical_reviewed_uploads_and_empty_drafts_do_not_hide_unassigned_failures(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+        $file = $this->recognized($batch, reviewed: false);
+        $file->update(['status' => 'failed']);
+        $other = $this->recognized($batch, '交通费', false);
+        $service = app(ReimbursementBatchService::class);
+        $service->finish($batch);
+        $draft = ReimbursementDraft::findOrFail($file->fresh()->draft_id);
+        ReimbursementUpload::whereKey($file->upload_id)->update(['evidence_status' => 'reviewed']);
+        $this->actingAs($this->owner)->getJson('/reimbursements/drafts/'.$draft->id)
+            ->assertJsonPath('draft.batch_issues', [])->assertJsonPath('draft.batch_pending_review', 0);
+        $this->getJson('/reimbursements/batches/'.$batch->id)->assertJsonPath('batch.status', 'attention')
+            ->assertJsonPath('batch.draft_count', 2)->assertJsonPath('batch.manual_names', []);
+
+        $otherDraft = ReimbursementDraft::findOrFail($other->fresh()->draft_id);
+        $otherDraft->update(['payload' => [...$otherDraft->payload, 'items' => []]]);
+        $this->getJson('/reimbursements/batches/'.$batch->id)->assertJsonPath('batch.status', 'completed')
+            ->assertJsonPath('batch.draft_count', 1);
+        $this->assertSame('attention', $batch->fresh()->status);
+
+        ReimbursementBatchFile::factory()->create(['batch_id' => $batch->id, 'status' => 'failed', 'name' => '未入草稿.pdf']);
+        $this->deleteJson('/reimbursements/drafts/'.$draft->id, ['revision' => $draft->revision])->assertOk();
+        $this->assertSame('attention', $batch->fresh()->status);
+        $this->getJson('/reimbursements/batches/'.$batch->id)->assertJsonPath('batch.status', 'attention')
+            ->assertJsonPath('batch.draft_count', 0)->assertJsonPath('batch.manual_names', [])
+            ->assertJsonPath('batch.failed_names', ['未入草稿.pdf']);
+    }
+
+    public function test_removing_one_draft_preserves_pending_files_in_its_sibling(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+        $recognized = $this->recognized($batch, '交通费', false);
+        $failed = $this->recognized($batch, reviewed: false);
+        $failed->update(['status' => 'failed']);
+        app(ReimbursementBatchService::class)->finish($batch);
+        $draft = ReimbursementDraft::findOrFail($recognized->fresh()->draft_id);
+        $this->actingAs($this->owner)->deleteJson('/reimbursements/drafts/'.$draft->id, ['revision' => $draft->revision])->assertOk();
+        $this->assertSame('attention', $batch->fresh()->status);
+        $this->getJson('/reimbursements/batches/'.$batch->id)->assertJsonPath('batch.draft_count', 1)
+            ->assertJsonPath('batch.manual_names', [$failed->name])->assertJsonPath('batch.status', 'attention');
+    }
+
+    public function test_empty_uploading_and_processing_batches_keep_their_status(): void
+    {
+        foreach (['uploading', 'processing'] as $status) {
+            $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => $status]);
+            app(ReimbursementBatchService::class)->syncStatus($batch);
+            $this->assertSame($status, $batch->fresh()->status);
+            $this->actingAs($this->owner)->getJson('/reimbursements/batches/'.$batch->id)
+                ->assertJsonPath('batch.status', $status)->assertJsonPath('batch.draft_count', 0);
+        }
     }
 
     public function test_ai_draft_read_marker_is_owner_scoped_and_does_not_edit_or_approve(): void
@@ -448,9 +537,14 @@ class ReimbursementBatchTest extends TestCase
         $draft = ReimbursementDraft::findOrFail($file->fresh()->draft_id);
         $data = [...$draft->payload, 'note' => '业务员填写用途', 'draft_id' => $draft->id, 'draft_revision' => $draft->revision, 'submission_key' => (string) Str::uuid()];
         $this->actingAs($this->owner)->postJson('/reimbursements', $data)->assertUnprocessable();
+        $this->assertSame('attention', $batch->fresh()->status);
+        $this->assertNull($draft->fresh()->version_id);
         $this->postJson('/reimbursements', [...$data, 'batch_review_confirmed' => true])->assertCreated();
         $this->assertTrue($file->fresh()->reviewed);
         $this->assertNotNull($draft->fresh()->version_id);
+        $this->assertSame('completed', $batch->fresh()->status);
+        $this->getJson('/reimbursements/batches')->assertJsonPath('records.data.0.status', 'completed')
+            ->assertJsonPath('records.data.0.draft_count', 0)->assertJsonPath('records.data.0.manual_names', []);
     }
 
     public function test_300_small_pdfs_schedule_25_text_groups_without_duplicate_handoff(): void
