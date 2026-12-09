@@ -22,7 +22,7 @@ class WechatClient
      * @param  array<string, array{value: string}>  $data
      * @return array{errcode: int, errmsg: string}
      */
-    public function sendSubscribeMessage(string $openid, string $templateId, array $data, ?string $page = null): array
+    public function sendSubscribeMessage(string $openid, string $templateId, array $data, ?string $page = null, ?string $state = null): array
     {
         if (! $this->configured()) {
             throw new RuntimeException('wechat_not_configured');
@@ -31,7 +31,7 @@ class WechatClient
         $payload = [
             'touser' => $openid,
             'template_id' => $templateId,
-            'miniprogram_state' => (string) config('wechat.notify.state', 'formal'),
+            'miniprogram_state' => $state ?? (string) config('wechat.notify.state', 'formal'),
             'lang' => 'zh_CN',
             'data' => $data,
         ];

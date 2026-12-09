@@ -44,27 +44,14 @@ class ProcessReimbursementInvoice implements ShouldQueue
             $upload = ReimbursementUpload::findOrFail($file->upload_id);
             $stored = StoredAttachment::findOrFail($upload->stored_attachment_id);
             $result = $recognizer->recognize($stored, $file->result['recognition'] ?? [], skipNonEvidence: true);
-            $upload->forceFill(['evidence_status' => $result['status'], 'evidence_result' => $result])->save();
             if ($result['status'] === 'processing') {
+                $upload->forceFill(['evidence_status' => 'processing', 'evidence_result' => $result])->save();
                 $file->update(['result' => ['recognition' => $result]]);
-                self::dispatch($file->id)->delay(now()->addSeconds(5));
+                self::dispatch($file->id)->delay(now()->addSecond());
 
                 return;
             }
-            if (count($result['items']) > 50) {
-                throw new \UnexpectedValueException('此文件超过 50 项费用，请拆分后上传；原件已保留。');
-            }
-            $types = collect($result['items'])->pluck('type')->filter()->unique();
-            $r = ['type' => $types->count() === 1 ? $types->first() : '其他', 'sources' => $result['items'], 'recognition' => $result];
-            $issues = array_map(fn ($issue) => '第 '.$issue['page'].' 页：'.$issue['message'], $result['issues']);
-            $batch = ReimbursementBatch::findOrFail($file->batch_id);
-            if (! $r['sources'] && ! $issues) {
-                $file->update(['status' => 'recognized', 'result' => $r, 'issues' => [], 'reviewed' => true, 'error' => null]);
-                $service->finish($batch);
-
-                return;
-            }
-            $file->update(['status' => 'recognized', 'result' => $r, 'issues' => array_values(array_unique($issues)), 'reviewed' => count($issues) === 0, 'error' => null]);
+            $service->recordRecognition($file, $upload, $result);
         } catch (\UnexpectedValueException $e) {
             $file->update(['status' => 'failed', 'error' => $e->getMessage()]);
         }

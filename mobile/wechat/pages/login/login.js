@@ -4,6 +4,7 @@ Page({
  async onLoad(options={}){
   this.webLogin=/^[a-f0-9]{32}$/.test(options.webLogin||'')?options.webLogin:'';
   this.noticePage = options.notice === 'approval' ? '/pages/reimbursements/index?approval=1'
+   : options.notice === 'drafts' ? '/pages/reimbursements/index?scope=drafts'
    : options.notice === 'result' ? '/pages/reimbursements/index' : '';
   if(!this.noticePage){await this.refresh();return;}
   try {

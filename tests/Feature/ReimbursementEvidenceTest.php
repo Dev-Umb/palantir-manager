@@ -14,6 +14,8 @@ use App\Support\InvoiceMemoryWorkspace;
 use App\Support\ReimbursementEvidenceRecognition;
 use App\Support\ReimbursementEvidenceSources;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Process\PendingProcess;
+use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -218,6 +220,40 @@ class ReimbursementEvidenceTest extends TestCase
         $this->assertSame([1], $result['done_pages']);
         ReimbursementEvidenceAgent::assertPrompted(fn ($prompt) => str_contains($prompt->agent->instructions(), '用户批准的信息缺失默认规则') && str_contains($prompt->agent->instructions(), '用户批准的单间例外') && str_contains($prompt->agent->instructions(), '明确晚数或住宿日期优先'));
 
+    }
+
+    public function test_group_uses_one_model_request_for_independent_pdfs_and_restores_local_page_numbers(): void
+    {
+        Storage::fake('local');
+        $disk = Storage::disk('local');
+        $this->mock(InvoiceMemoryWorkspace::class)->shouldReceive('run')->once()->andReturnUsing(fn ($callback) => $callback($disk->path('')));
+        $attachments = [];
+        foreach (['first', 'second', 'multi'] as $name) {
+            $bytes = '%PDF-'.$name;
+            $disk->put($name.'.pdf', $bytes);
+            $attachments[$name] = new StoredAttachment(['disk' => 'local', 'object_key' => $name.'.pdf', 'mime_type' => 'application/pdf', 'size' => strlen($bytes), 'sha256' => hash('sha256', $bytes)]);
+        }
+        Process::fake(function (PendingProcess $process) {
+            if ($process->command[0] === 'pdfinfo') {
+                return Process::result(output: basename($process->command[1]) === 'multi' ? 'Pages: 2' : 'Pages: 1');
+            }
+            file_put_contents(end($process->command).'.jpg', 'test');
+
+            return Process::result();
+        });
+        ReimbursementEvidenceAgent::fake([json_encode([
+            'items' => [$this->candidate(['page' => 2, 'amount' => '20.00']), $this->candidate(['page' => 1, 'amount' => '15.00'])],
+            'page_issues' => [['page' => 2, 'message' => '请核对']],
+        ])])->preventStrayPrompts();
+        $results = app(ReimbursementEvidenceRecognition::class)->recognizeSinglePageGroup($attachments);
+        $this->assertSame(['first', 'second'], array_keys($results));
+        $this->assertSame('15.00', $results['first']['items'][0]['amount']);
+        $this->assertSame('completed', $results['first']['status']);
+        $this->assertSame('20.00', $results['second']['items'][0]['amount']);
+        $this->assertSame('1-1', $results['second']['items'][0]['id']);
+        $this->assertSame(1, $results['second']['items'][0]['page']);
+        $this->assertSame([['page' => 1, 'message' => '请核对']], $results['second']['issues']);
+        ReimbursementEvidenceAgent::assertPrompted(fn ($prompt) => count($prompt->attachments) === 2);
     }
 
     public function test_batch_image_uses_skip_instructions_and_finishes_without_candidates(): void
