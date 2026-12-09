@@ -26,10 +26,10 @@ class ReconcileReimbursementBatches extends Command
                 $staleFiles->clone()->whereKey($file->id)->update(['status' => 'failed', 'error' => '处理已中断，请重试。']);
             }
         });
-        $missingPdfs = ReimbursementBatchFile::availableForDraft()->where('mime', 'application/pdf')
+        $missingOriginals = ReimbursementBatchFile::availableForDraft()
             ->whereIn('status', ['failed', 'recognized'])->select('batch_id');
         ReimbursementBatch::where(fn ($batches) => $batches->where('status', 'processing')
-            ->orWhere(fn ($query) => $query->whereIn('status', ['completed', 'attention'])->whereIn('id', $missingPdfs)))
+            ->orWhere(fn ($query) => $query->whereIn('status', ['completed', 'attention'])->whereIn('id', $missingOriginals)))
             ->eachById(fn ($batch) => $service->finish($batch));
         ReimbursementBatch::where('draft_notice_status', 'pending')->where('updated_at', '<', now()->subMinutes(10))
             ->eachById(fn ($batch) => NotifyReimbursementDraftsReady::dispatch($batch->id));

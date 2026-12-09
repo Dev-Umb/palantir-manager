@@ -14,6 +14,8 @@ Route::middleware(['auth', 'reimbursement-access'])->prefix('reimbursements')->n
         Route::get('/', [ReimbursementBatchController::class, 'index'])->name('index');
         Route::post('/', [ReimbursementBatchController::class, 'store'])->name('store');
         Route::get('/{batch}', [ReimbursementBatchController::class, 'show'])->whereUuid('batch')->name('show');
+        Route::post('/{batch}/files/bulk', [ReimbursementBatchController::class, 'bulkReserve'])->whereUuid('batch')->name('bulk-reserve');
+        Route::post('/{batch}/files/bulk-confirm', [ReimbursementBatchController::class, 'bulkConfirm'])->whereUuid('batch')->name('bulk-confirm');
         Route::post('/{batch}/files', [ReimbursementBatchController::class, 'reserve'])->whereUuid('batch')->name('reserve');
         Route::post('/{batch}/start', [ReimbursementBatchController::class, 'start'])->whereUuid('batch')->name('start');
         Route::post('/{batch}/files/{file}/confirm', [ReimbursementBatchController::class, 'confirm'])->name('confirm');

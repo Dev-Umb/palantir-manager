@@ -4,6 +4,8 @@ namespace App\Support;
 
 use App\Ai\Agents\ReimbursementEvidenceAgent;
 use App\Models\StoredAttachment;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Process\Exceptions\ProcessTimedOutException;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Storage;
@@ -104,7 +106,7 @@ class ReimbursementEvidenceRecognition
 
     public function recognize(StoredAttachment $attachment, array $previous = [], bool $skipNonEvidence = false): array
     {
-        return $this->workspace->run(function (string $directory) use ($attachment, $previous, $skipNonEvidence): array {
+        [$pages, $done, $selected, $images, $imagePages, $issues] = $this->workspace->run(function (string $directory) use ($attachment, $previous, $skipNonEvidence): array {
             $path = $directory.'/source';
             $this->copyVerified($attachment, $path, $skipNonEvidence ? 100 * 1024 * 1024 : 20 * 1024 * 1024);
             $pages = 1;
@@ -127,40 +129,50 @@ class ReimbursementEvidenceRecognition
                     $image = $path;
                     if ($attachment->mime_type === 'application/pdf') {
                         $prefix = $directory.'/page-'.$page;
-                        $this->run(['pdftoppm', '-f', (string) $page, '-l', (string) $page, '-singlefile', '-scale-to', '2200', '-jpeg', '-jpegopt', 'quality=85', $path, $prefix]);
+                        $this->run(['pdftoppm', '-f', (string) $page, '-l', (string) $page, '-singlefile', '-scale-to', '1500', '-jpeg', '-jpegopt', 'quality=75', $path, $prefix]);
                         $image = $prefix.'.jpg';
                     }
-                    $images[] = Image::fromPath($image);
+                    $mime = $attachment->mime_type === 'application/pdf' ? 'image/jpeg' : $attachment->mime_type;
+                    if ($attachment->mime_type !== 'application/pdf' && filesize($image) > 12 * 1024 * 1024) {
+                        $preview = $directory.'/preview.jpg';
+                        $this->run(['python3', '-c', 'from PIL import Image, ImageOps; import sys; im=Image.open(sys.argv[1]); im.thumbnail((2200,2200)); ImageOps.exif_transpose(im).convert("RGB").save(sys.argv[2],quality=85)', $image, $preview]);
+                        $image = $preview;
+                        $mime = 'image/jpeg';
+                    }
+                    $images[] = Image::fromBase64(base64_encode(file_get_contents($image)), $mime);
                     $imagePages[] = $page;
                 } catch (UnexpectedValueException $error) {
                     $issues[] = ['page' => $page, 'message' => $error->getMessage()];
                 }
             }
-            $items = $previous['items'] ?? [];
-            if ($images) {
-                $response = ReimbursementEvidenceAgent::make(skipNonEvidence: $skipNonEvidence)->prompt('按附件顺序对应原文件页码：'.implode('、', $imagePages).'。输出这些原始页码，逐页提取所有独立凭证。', attachments: $images, provider: 'aimon', timeout: 100);
-                $result = $this->normalize(json_decode($response->text, true, flags: JSON_THROW_ON_ERROR), $imagePages, $skipNonEvidence);
-                foreach ($result['items'] as $item) {
-                    $index = collect($items)->search(fn ($old) => $old['id'] === $item['id']);
-                    if ($index === false) {
-                        $items[] = $item;
-                    } elseif ($items[$index]['amount'] === null) {
-                        $items[$index] = $item;
-                    }
-                }
-                $issues = [...$issues, ...$result['issues']];
-            }
-            $done = array_values(array_unique([...$done, ...$selected]));
-            $complete = count($done) === $pages;
 
-            return ['status' => ! $complete ? 'processing' : ($issues ? 'attention' : 'completed'), 'items' => $items, 'issues' => $issues, 'pages' => $pages, 'done_pages' => $done];
+            return [$pages, $done, $selected, $images, $imagePages, $issues];
         });
+        $items = $previous['items'] ?? [];
+        if ($images) {
+            $response = ReimbursementEvidenceAgent::make(skipNonEvidence: $skipNonEvidence)->prompt('按附件顺序对应原文件页码：'.implode('、', $imagePages).'。输出这些原始页码，逐页提取所有独立凭证。', attachments: $images, provider: 'aimon', model: config('reimbursements.batch_vision_model'), timeout: 100);
+            $result = $this->normalize(json_decode($response->text, true, flags: JSON_THROW_ON_ERROR), $imagePages, $skipNonEvidence);
+            foreach ($result['items'] as $item) {
+                $index = collect($items)->search(fn ($old) => $old['id'] === $item['id']);
+                if ($index === false) {
+                    $items[] = $item;
+                } elseif ($items[$index]['amount'] === null) {
+                    $items[$index] = $item;
+                }
+            }
+            $issues = [...$issues, ...$result['issues']];
+        }
+        $done = array_values(array_unique([...$done, ...$selected]));
+        $complete = count($done) === $pages;
+
+        return ['tier' => 'vision', 'status' => ! $complete ? 'processing' : ($issues ? 'attention' : 'completed'), 'items' => $items, 'issues' => $issues, 'pages' => $pages, 'done_pages' => $done];
+
     }
 
     /** @param array<string, StoredAttachment> $attachments Indexed by batch file ID. */
     public function recognizeSinglePageGroup(array $attachments): array
     {
-        return $this->workspace->run(function (string $directory) use ($attachments): array {
+        [$files, $images] = $this->workspace->run(function (string $directory) use ($attachments): array {
             $files = [];
             $images = [];
             foreach ($attachments as $id => $attachment) {
@@ -170,34 +182,85 @@ class ReimbursementEvidenceRecognition
                     if (! preg_match('/^Pages:\s+1\s*$/m', $this->run(['pdfinfo', $path]))) {
                         continue;
                     }
-                    $this->run(['pdftoppm', '-singlefile', '-scale-to', '2200', '-jpeg', '-jpegopt', 'quality=85', $path, $path]);
-                    $images[] = Image::fromPath($path.'.jpg');
+                    $this->run(['pdftoppm', '-singlefile', '-scale-to', '1500', '-jpeg', '-jpegopt', 'quality=75', $path, $path]);
+                    $images[] = Image::fromBase64(base64_encode(file_get_contents($path.'.jpg')), 'image/jpeg');
                     $files[count($images)] = $id;
                 } catch (UnexpectedValueException) {
                     continue;
                 }
             }
-            if (! $images) {
-                return [];
+
+            return [$files, $images];
+        });
+        if (! $images) {
+            return [];
+        }
+        $pages = array_keys($files);
+        $response = ReimbursementEvidenceAgent::make(skipNonEvidence: true)->prompt(
+            '这些图片来自不同文件。按图片顺序编号 '.implode('、', $pages).'，以图片编号作为 page。每张独立提取，不跨图片合并费用。',
+            attachments: $images, provider: 'aimon', model: config('reimbursements.batch_vision_model'), timeout: 100
+        );
+        $normalized = $this->normalize(json_decode($response->text, true, flags: JSON_THROW_ON_ERROR), $pages, true, independentPages: true);
+        $results = [];
+        foreach ($files as $page => $id) {
+            $items = [];
+            foreach (collect($normalized['items'])->where('page', $page) as $item) {
+                $items[] = [...$item, 'page' => 1, 'id' => '1-'.(count($items) + 1)];
             }
-            $pages = array_keys($files);
-            $response = ReimbursementEvidenceAgent::make(skipNonEvidence: true)->prompt(
-                '这些图片来自不同文件。按图片顺序编号 '.implode('、', $pages).'，以图片编号作为 page。每张独立提取，不跨图片合并费用。',
-                attachments: $images, provider: 'aimon', timeout: 100
-            );
-            $normalized = $this->normalize(json_decode($response->text, true, flags: JSON_THROW_ON_ERROR), $pages, true, independentPages: true);
-            $results = [];
-            foreach ($files as $page => $id) {
-                $items = [];
-                foreach (collect($normalized['items'])->where('page', $page) as $item) {
-                    $items[] = [...$item, 'page' => 1, 'id' => '1-'.(count($items) + 1)];
+            $issues = collect($normalized['issues'])->where('page', $page)->map(fn ($issue) => [...$issue, 'page' => 1])->values()->all();
+            $results[$id] = ['tier' => 'vision', 'status' => $issues ? 'attention' : 'completed', 'items' => $items, 'issues' => $issues, 'pages' => 1, 'done_pages' => [1]];
+        }
+
+        return $results;
+    }
+
+    /** @param array<string, StoredAttachment> $attachments */
+    public function recognizeTextGroup(array $attachments): array
+    {
+        $reader = app(BatchInvoiceTextRecognition::class);
+        $results = [];
+        $documents = [];
+        foreach ($attachments as $id => $attachment) {
+            try {
+                $pages = $this->workspace->run(function (string $directory) use ($attachment): array {
+                    $path = $directory.'/source';
+                    $this->copyVerified($attachment, $path, 100 * 1024 * 1024);
+                    $info = $this->run(['pdfinfo', $path]);
+                    if (! preg_match('/^Pages:\s+([1-5])\s*$/m', $info, $match)) {
+                        return [];
+                    }
+                    $text = $this->run(['pdftotext', '-layout', '-enc', 'UTF-8', $path, '-']);
+                    $pages = explode("\f", rtrim($text, "\f\r\n"));
+                    if (count($pages) !== (int) $match[1] || mb_strlen($text) > 2500
+                        || collect($pages)->contains(fn ($page) => mb_strlen(preg_replace('/\s+/u', '', $page)) < 30)) {
+                        return [];
+                    }
+                    $images = $this->run(['pdfimages', '-list', $path]);
+                    if (collect(explode("\n", $images))->contains(fn ($line) => preg_match('/^\s*\d+\s+\d+\s+image\s+(\d+)\s+(\d+)/', $line, $size) && (int) $size[1] * (int) $size[2] >= 400000)) {
+                        return [];
+                    }
+
+                    return $pages;
+                });
+                if ($pages) {
+                    $local = count($pages) === 1 ? $reader->local($pages[0], $this) : null;
+                    if ($local) {
+                        $results[$id] = $local;
+                    } else {
+                        $documents[$id] = $pages;
+                    }
                 }
-                $issues = collect($normalized['issues'])->where('page', $page)->map(fn ($issue) => [...$issue, 'page' => 1])->values()->all();
-                $results[$id] = ['status' => $issues ? 'attention' : 'completed', 'items' => $items, 'issues' => $issues, 'pages' => 1, 'done_pages' => [1]];
+            } catch (UnexpectedValueException) {
+                continue;
             }
+        }
+        try {
+            return $results + $reader->extract($documents, $this);
+        } catch (ConnectionException|RequestException|\JsonException $error) {
+            logger()->warning('Invoice text extraction fell back to vision', ['reason' => $error::class, 'files' => count($documents)]);
 
             return $results;
-        });
+        }
     }
 
     private function copyVerified(StoredAttachment $attachment, string $path, int $limit): void

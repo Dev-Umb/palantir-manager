@@ -161,14 +161,14 @@ test('finished batch cards disappear while drafts, progress and failed files rem
  const template=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/index.wxml'),'utf8');assert.match(template,/scope==='drafts' && batches.length/);
 });
 
-test('batch draft groups expenses, shortens displayed notes and requests each shared attachment once',async()=>{
+test('batch draft groups expenses, shortens displayed notes and reuses completed results for shared attachments',async()=>{
  const items=Array.from({length:44},(_,i)=>({description:(i%2?'住宿费':'物流运单')+'\n来源：原始发票信息保留',amount:'100.00',attachments:[{id:'file'+i%5,evidence_status:'completed'}],evidence_source:{upload_id:'file'+i%5,candidate_id:String(i)}}));
  const draft={id:'batch-draft',batch_id:'batch',revision:1,payload:{title:'测试',note:'说明',type:'其他',cc:[],items}};
  const api={onClear:()=>()=>{},epoch:()=>1,request:async url=>url.endsWith('/options')?{types:['其他'],capabilities:{submit:true},users:[]}:{draft}};
  const p=load('form',api);const calls=[];p.recognizeEvidence=f=>{calls.push(f.id);f.evidenceLoaded=true;};p.onLoad({draft:'batch-draft'});await p.loaded;
- assert.equal(p.data.showExpenseDetails,false);assert.equal(p.data.expenseGroups.length,2);assert.equal(p.data.expenseGroups.reduce((s,g)=>s+g.cents,0),440000);assert.equal(calls.length,5);
+ assert.equal(p.data.showExpenseDetails,false);assert.equal(p.data.expenseGroups.length,2);assert.equal(p.data.expenseGroups.reduce((s,g)=>s+g.cents,0),440000);assert.equal(calls.length,0);
  assert.ok(p.data.items.every(i=>Array.from(i.shortDescription).length<=20));assert.match(p.draftPayload().items[0].description,/来源/);
- p.toggleExpenses();assert.equal(p.data.showExpenseDetails,true);p.itemInput({currentTarget:{dataset:{i:0,key:'amount'}},detail:{value:'101.00'}});assert.equal(p.data.expenseGroups.reduce((s,g)=>s+g.cents,0),440100);assert.equal(calls.length,5);
+ p.toggleExpenses();assert.equal(p.data.showExpenseDetails,true);p.itemInput({currentTarget:{dataset:{i:0,key:'amount'}},detail:{value:'101.00'}});assert.equal(p.data.expenseGroups.reduce((s,g)=>s+g.cents,0),440100);assert.equal(calls.length,0);
  p.closed=true;clearTimeout(p.draftTimer);
 });
 test('manual PDF upload does not call recognition or replace entered description and amount',async()=>{
@@ -209,7 +209,7 @@ test('a retained unreadable PDF opens on editable expenses with its original att
  const p=load('form',{onClear:()=>()=>{},epoch:()=>1,request:async url=>url.endsWith('/options')?{types:['其他'],capabilities:{submit:true},users:[]}:{draft}});
  p.recognizeEvidence=()=>assert.fail('opening a retained original should not restart recognition');
  p.onLoad({draft:'review'});await p.loaded;
- assert.equal(p.data.showExpenseDetails,true);assert.equal(p.data.items[0].amount,'');
+ assert.equal(p.data.showExpenseDetails,false);assert.equal(p.data.reviewRows[0].files[0].name,attachment.name);assert.equal(p.data.items[0].amount,'');
  assert.equal(p.data.attachmentCards[0].name,'出差发票.pdf');assert.equal(p.data.attachmentCards[0].red,true);
  assert.match(p.data.attachmentCards[0].message,/手工补录/);
  p.closed=true;clearTimeout(p.draftTimer);

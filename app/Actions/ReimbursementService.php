@@ -151,9 +151,9 @@ class ReimbursementService
                     }
                     $batchFile = ReimbursementBatchFile::where('upload_id', $upload->id)->first();
                     if ($batchFile) {
-                        $manuallyReviewedPdf = $batchFile->status === 'failed' && $batchFile->mime === 'application/pdf'
+                        $manuallyReviewedOriginal = $batchFile->status === 'failed'
                             && $batchFile->draft_id === $draft?->id && $draft?->batch_id && $upload->evidence_status === 'reviewed';
-                        abort_unless(($batchFile->status === 'recognized' || $manuallyReviewedPdf) && ($batchFile->reviewed || ($draft?->batch_id && ($data['batch_review_confirmed'] ?? false))), 422, '请在小程序草稿中核对批量发票后提交。');
+                        abort_unless(($batchFile->status === 'recognized' || $manuallyReviewedOriginal) && ($batchFile->reviewed || ($draft?->batch_id && ($data['batch_review_confirmed'] ?? false))), 422, '请在小程序草稿中核对批量发票后提交。');
                         $batchFile->update(['reviewed' => true]);
                     }
                     $stored = StoredAttachment::findOrFail($upload->stored_attachment_id);

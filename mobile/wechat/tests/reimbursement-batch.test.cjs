@@ -1,9 +1,31 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-function load(api={},wx={}){let p;const module={exports:{}};const context={module,require:()=>({onClear(){}}),wx:{}};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../pages/reimbursements/common.js'),'utf8'),context);api={epoch:()=>1,...api};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../pages/reimbursements/batch.js'),'utf8'),{Page:d=>p=d,require:n=>n.endsWith('/api')?api:n==='./common'?module.exports:{},wx,setTimeout,clearTimeout,console});p.data=JSON.parse(JSON.stringify(p.data));p.setData=d=>{for(const[k,v]of Object.entries(d)){const parts=k.split('.');if(parts.length===2)p.data[parts[0]][parts[1]]=v;else p.data[k]=v;}};p.epoch=1;p.requests=new Set();return p;}
+function load(api={},wx={}){let p;const module={exports:{}};const context={module,require:()=>({onClear(){}}),wx:{}};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../pages/reimbursements/common.js'),'utf8'),context);api={epoch:()=>1,...api};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../pages/reimbursements/batch.js'),'utf8'),{Page:d=>p=d,require:n=>n.endsWith('/api')?api:n==='./common'?module.exports:{},wx,setTimeout,clearTimeout,console});p.data=JSON.parse(JSON.stringify(p.data));p.setData=d=>{for(const[k,v]of Object.entries(d)){const parts=k.replace(/\[(\d+)\]/g,'.$1').split('.');let node=p.data;for(const part of parts.slice(0,-1))node=node[part];node[parts.at(-1)]=v;}};p.epoch=1;p.requests=new Set();return p;}
 test('batch accepts PDF and images but limits count and size without dropping prior selections',()=>{const p=load();p.addFiles([{name:'票.pdf',path:'1',size:20},{name:'a.jpg',path:'2',size:30},{name:'bad.zip',path:'3',size:40}]);assert.equal(p.data.local.length,2);assert.match(p.data.error,/PDF/);p.addFiles(Array.from({length:300},(_,i)=>({name:i+'.pdf',path:'n'+i,size:1})));assert.equal(p.data.local.length,300);p.addFiles([{name:'big.pdf',path:'big',size:104857601}]);assert.equal(p.data.local.length,300);});
-test('uploads have at most three concurrent requests and partial failure never starts silently',async()=>{let active=0,max=0,started=0;const p=load({request:async()=>({})});p.data.id='batch';p.data.local=Array.from({length:8},(_,i)=>({id:String(i),size:1}));p.send=async f=>{active++;max=Math.max(max,active);await new Promise(r=>setTimeout(r,2));active--;f.done=f.id!=='3';};p.refresh=async()=>{};p.start=async()=>started++;await p.upload();assert.equal(max,3);assert.equal(started,0);assert.match(p.data.error,/未上传成功/);});
-test('fully uploaded batch starts once after uploads and no work continues after account switch',async()=>{let epoch=1,started=0;const p=load({epoch:()=>epoch,request:async()=>({})});p.data.local=[{id:'a'}];p.send=async f=>f.done=true;p.refresh=async()=>{};p.start=async()=>started++;await p.upload();assert.equal(started,1);epoch=2;p.addFiles([{name:'x.pdf',path:'x',size:2}]);assert.equal(p.data.local.length,1);});
-test('TOS upload does not use application cookies and waits for confirmation',async()=>{const calls=[];const p=load({request:async(url,method,data)=>{calls.push(url);return {url:'https://bucket.tos-s3-cn-beijing.volces.com/a',headers:{'Content-Type':'application/pdf'}};}},{getFileSystemManager:()=>({readFile:o=>o.success({data:new ArrayBuffer(2)})}),request:o=>{assert.equal(o.header.Cookie,undefined);assert.equal(o.method,'PUT');queueMicrotask(()=>o.success({statusCode:200}));return {abort(){}};}});p.data.id='batch';const f={id:'file',name:'a.pdf',size:2,mime:'application/pdf'};p.data.local=[f];await p.send(f);assert.equal(f.done,true);assert.equal(calls[1],'/reimbursements/batches/batch/files/file/confirm');});
+test('300 mixed reservations, five transfers, two large reads, failed files block handoff',async()=>{
+ let active=0,largeActive=0,max=0,largeMax=0,started=0,groups=0,confirmed=0,manifest;
+ const p=load({request:async(url,method,payload)=>{
+  if(url.endsWith('/files/bulk')){groups++;return {files:payload.files.map(f=>({file_id:f.id,url:'signed'}))};}
+  if(url.endsWith('/bulk-confirm')){confirmed+=payload.files.length;return {files:payload.files.map(id=>({file_id:id,confirmed:true}))};}
+  manifest=payload.files;return {};
+ }});
+ p.data.local=Array.from({length:300},(_,i)=>({id:String(i),size:i%10===0?20000000:1}));
+ p.put=async file=>{active++;if(file.size>10000000)largeActive++;max=Math.max(max,active);largeMax=Math.max(largeMax,largeActive);
+  await new Promise(r=>setTimeout(r,1));active--;if(file.size>10000000)largeActive--;if(file.id==='3')throw Error('断网');};
+ p.start=async()=>started++;await p.upload();
+ assert.equal(manifest.length,300);assert.equal(groups,10);assert.equal(max,5);assert.equal(largeMax,2);
+ assert.equal(confirmed,299);assert.equal(started,0);assert.match(p.data.error,/未上传成功/);
+ p.put=async file=>assert.equal(file.id,'3');await p.upload();assert.equal(confirmed,300);assert.equal(started,1);
+});
+test('fully uploaded batch starts once after uploads and no work continues after account switch',async()=>{
+ let epoch=1,started=0;const p=load({epoch:()=>epoch,request:async()=>({})});
+ p.data.local=[{id:'a'}];p.uploadGroup=async files=>files.forEach(f=>f.done=true);p.start=async()=>started++;
+ await p.upload();assert.equal(started,1);epoch=2;p.addFiles([{name:'x.pdf',path:'x',size:2}]);assert.equal(p.data.local.length,1);
+});
+test('TOS upload does not use application cookies and waits for confirmation',async()=>{
+ const calls=[];const p=load({request:async(url,method,data)=>{calls.push(url);return {files:data.files.map(f=>typeof f==='string'?{file_id:f,confirmed:true}:{file_id:f.id,url:'https://bucket.tos-s3-cn-beijing.volces.com/a',headers:{'Content-Type':'application/pdf'}})};}},
+ {getFileSystemManager:()=>({readFile:o=>o.success({data:new ArrayBuffer(2)})}),request:o=>{assert.equal(o.header.Cookie,undefined);assert.equal(o.method,'PUT');queueMicrotask(()=>o.success({statusCode:200}));return {abort(){}};}});
+ const file={id:'f',name:'a.pdf',size:2,mime:'application/pdf'};p.data.local=[file];await p.uploadGroup([file],'/b');p.flushProgress();assert.equal(file.done,true);assert.deepEqual(calls,['/b/files/bulk','/b/files/bulk-confirm']);
+});
 test('all batch template actions exist and manual entry remains visible',()=>{const p=load();const wxml=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/batch.wxml'),'utf8');for(const m of wxml.matchAll(/(?:bind(?:tap|input|change)|catchtouchmove)="([^"]+)"/g))assert.equal(typeof p[m[1]],'function',m[1]);const index=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/index.wxml'),'utf8');assert.match(index,/bindtap="create"/);assert.match(index,/bindtap="batch"/);assert.doesNotMatch(wxml,/bindtap="submit"|聊天框/);});
 test('after durable handoff user sees exit acknowledgement before opening drafts',async()=>{
  let target,modal,started=false;
@@ -15,7 +37,10 @@ test('after durable handoff user sees exit acknowledgement before opening drafts
  assert.match(modal.title,/可以退出/);assert.match(modal.content,/体验版/);assert.equal(target,undefined);modal.complete();await pending;
  assert.equal(target,'/pages/reimbursements/index?scope=drafts');const template=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/batch.wxml'),'utf8');assert.doesNotMatch(template,/review-sheet|调整分类|重新识别|按类型整理的草稿/);assert.match(template,/上传并交给 AI/);});
 
-test('domain rejection offers restart guidance without asserting configuration is missing',async()=>{const calls=[];const p=load({request:async url=>{calls.push(url);return {url:'https://bucket.tos-s3-cn-beijing.volces.com/a',headers:{}};}},{getFileSystemManager:()=>({readFile:o=>o.success({data:new ArrayBuffer(2)})}),request:o=>{queueMicrotask(()=>o.fail({errMsg:'request:fail url not in domain list'}));return {abort(){}};}});p.data.id='batch';const f={id:'file',name:'a.pdf',size:2,mime:'application/pdf'};p.data.local=[f];await p.send(f);assert.match(f.error,/当前微信未放行上传域名/);assert.doesNotMatch(f.error,/尚未配置/);assert.equal(f.done,undefined);assert.equal(calls.length,1);});
+test('domain rejection explains the upload failure and keeps the original selection',async()=>{
+ const p=load({}, {getFileSystemManager:()=>({readFile:o=>o.success({data:new ArrayBuffer(2)})}),request:o=>{queueMicrotask(()=>o.fail({errMsg:'request:fail url not in domain list'}));return {abort(){}};}});
+ await assert.rejects(p.put({path:'original'},{url:'https://bucket.volces.com/a',headers:{}}),/当前微信未放行上传域名/);
+});
 
 test('batch chat image picker is separate from PDF files and retains album selection',()=>{
  let sheet,picker,album;const p=load({}, {showActionSheet:o=>sheet=o,chooseMessageFile:o=>picker=o,chooseMedia:o=>album=o});

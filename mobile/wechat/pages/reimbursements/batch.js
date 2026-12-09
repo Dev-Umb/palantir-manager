@@ -1,8 +1,8 @@
 const api=require('../../services/api'),u=require('../../utils/page'),oa=require('./common');
 Page({data:{id:'',local:[],task:null,busy:false,error:'',completed:0,totalBytes:0},
- onLoad(q){this.closed=false;this.epoch=api.epoch();this.requests=new Set();this.release=api.onClear(()=>{this.closed=true;clearTimeout(this.timer);this.requests.forEach(r=>r.abort());this.setData({local:[],task:null,error:'登录已失效，请重新登录'});});if(!u.requireLogin())return;this.setData({id:q.id||oa.uuid()});this.loadOptions().then(()=>this.refresh()).catch(e=>this.fail(e));},
+ onLoad(q){this.closed=false;this.epoch=api.epoch();this.requests=new Set();this.release=api.onClear(()=>{this.closed=true;clearTimeout(this.progressTimer);this.keepAwake(false);clearTimeout(this.timer);this.requests.forEach(r=>r.abort());this.setData({local:[],task:null,error:'登录已失效，请重新登录'});});if(!u.requireLogin())return;this.setData({id:q.id||oa.uuid()});this.loadOptions().then(()=>this.refresh()).catch(e=>this.fail(e));},
  active(){return !this.closed&&this.epoch===api.epoch();},fail(e){if(this.active())this.setData({error:e.message||'操作失败，请重试'});},
- onShow(){if(this.initialized)this.refresh();},onHide(){clearTimeout(this.timer);},onUnload(){this.closed=true;clearTimeout(this.timer);this.requests.forEach(r=>r.abort());if(this.release)this.release();},
+ onShow(){if(this.initialized)this.refresh();},onHide(){clearTimeout(this.timer);},onUnload(){this.closed=true;clearTimeout(this.progressTimer);this.keepAwake(false);clearTimeout(this.timer);this.requests.forEach(r=>r.abort());if(this.release)this.release();},
  async loadOptions(){const o=await api.request('/reimbursements/options');if(!this.active())return;if(!o.batch_enabled||!o.capabilities.submit)throw Error('批量报销暂未开放或无权限');this.noticeTemplate=o.draft_notice_template;this.initialized=true;},
  async refresh(){if(!this.active()||!this.initialized)return;try{const r=await api.request('/reimbursements/batches/'+this.data.id);if(!this.active())return;this.setData({task:r.batch});if(!this.data.busy && r.batch.status!=='uploading')wx.redirectTo({url:'/pages/reimbursements/index?scope=drafts'});}catch(e){if(e.status!==404)this.fail(e);}},
  choose(){if(this.data.busy)return;wx.showActionSheet({itemList:['聊天中的 PDF 文件','聊天中的图片','选择相册图片'],success:r=>{if(r.tapIndex<2)wx.chooseMessageFile({count:100,...(r.tapIndex===0?{type:'file',extension:['pdf']}:{type:'image'}),success:r=>this.addFiles(r.tempFiles),fail:e=>{if(!/cancel/.test(e.errMsg||''))this.fail(Error('选择失败，请重试'));}});else wx.chooseMedia({count:9,mediaType:['image'],sourceType:['album'],success:r=>this.addFiles(r.tempFiles.map(f=>({path:f.tempFilePath,name:f.tempFilePath.split('/').pop(),size:f.size}))),fail:e=>{if(!/cancel/.test(e.errMsg||''))this.fail(Error('选择失败，请重试'));}});}});},
@@ -10,8 +10,94 @@ Page({data:{id:'',local:[],task:null,busy:false,error:'',completed:0,totalBytes:
  remove(e){if(this.data.busy)return;const file=this.data.local.find(f=>f.id===e.currentTarget.dataset.id);if(file?.reserved){this.fail(Error('此文件已经开始上传，请完成本批上传后在草稿中核对。'));return;}this.setData({local:this.data.local.filter(f=>f.id!==e.currentTarget.dataset.id)});},
  read(path){return new Promise((resolve,reject)=>wx.getFileSystemManager().readFile({filePath:path,success:r=>resolve(r.data),fail:()=>reject(Error('本地文件已失效，请重新选择'))}));},
  async batchRequest(path,method,data,file){for(let attempt=0;attempt<3;attempt++){if(!this.active())throw Error('上传已暂停');try{return await api.request(path,method,data);}catch(e){if(e.status!==429||attempt===2)throw e;if(file){file.state='请求较多，稍后自动继续';this.setData({local:this.data.local});}await new Promise(resolve=>setTimeout(resolve,61000));}}},
- async send(file){file.state='申请上传';this.setData({local:this.data.local});try{const signed=await this.batchRequest('/reimbursements/batches/'+this.data.id+'/files','POST',{id:file.id,name:file.name,size:file.size,mime:file.mime},file);if(!this.active())return;file.reserved=true;if(!signed.confirmed){const bytes=await this.read(file.path);if(!this.active())return;file.state='正在上传';this.setData({local:this.data.local});if(!/^https:\/\/[^/]+\.volces\.com\//i.test(signed.url))throw Error('上传地址无效');await new Promise((resolve,reject)=>{let req;req=wx.request({url:signed.url,method:'PUT',data:bytes,header:signed.headers,timeout:120000,success:r=>r.statusCode>=200&&r.statusCode<300?resolve():reject(Error('上传失败，请重试')),fail:e=>reject(Error(/domain list/i.test(e.errMsg||'')?'当前微信未放行上传域名，请完全退出小程序后重试；仍失败请联系管理员':'上传中断，请重试')),complete:()=>this.requests.delete(req)});this.requests.add(req);});if(!this.active())return;file.state='校验中';this.setData({local:this.data.local});await this.batchRequest('/reimbursements/batches/'+this.data.id+'/files/'+file.id+'/confirm','POST',{},file);}file.state='已上传';file.done=true;file.error='';}catch(e){file.state='上传失败';file.error=e.message;}if(this.active())this.setData({local:this.data.local,completed:this.data.local.filter(f=>f.done).length});},
- async upload(){if(this.data.busy||!this.data.local.length)return;this.setData({busy:true,error:''});try{await this.requestNotice();if(!this.active())return;await api.request('/reimbursements/batches','POST',{id:this.data.id});if(!this.active())return;const pending=this.data.local.filter(f=>!f.done);let index=0;await Promise.all(Array.from({length:Math.min(3,pending.length)},async()=>{while(index<pending.length&&this.active()){await this.send(pending[index++]);}}));if(!this.active())return;if(this.data.local.some(f=>!f.done)){this.setData({error:'有文件未上传成功，请重试。已上传的文件会保留。'});}else await this.start();}catch(e){this.fail(e);}finally{if(this.active())this.setData({busy:false});}},
+ keepAwake(enabled){if(wx.setKeepScreenOn)wx.setKeepScreenOn({keepScreenOn:enabled});},
+ progress(file){
+  if(!this.active())return;
+  (this.changedFiles||(this.changedFiles=new Set())).add(file);
+  if(!this.progressTimer)this.progressTimer=setTimeout(()=>this.flushProgress(),250);
+ },
+ flushProgress(){
+  clearTimeout(this.progressTimer);this.progressTimer=null;
+  if(!this.active())return;
+  const patch={completed:this.data.local.filter(file=>file.done).length};
+  for(const file of this.changedFiles||[]){
+   const index=this.data.local.indexOf(file);
+   if(index>=0){
+    for(const key of ['state','error','reserved','done'])patch['local['+index+'].'+key]=file[key]??(key==='state'||key==='error'?'':false);
+   }
+  }
+  this.changedFiles=new Set();this.setData(patch);
+ },
+ async put(file,signed){
+  if(!/^https:\/\/[^/]+\.volces\.com\//i.test(signed.url))throw Error('上传地址无效');
+  const bytes=await this.read(file.path);
+  for(let attempt=0;attempt<3;attempt++){
+   if(!this.active())throw Error('上传已暂停');
+   try{
+    await new Promise((resolve,reject)=>{
+     let task;task=wx.request({url:signed.url,method:'PUT',data:bytes,header:signed.headers,timeout:120000,
+      success:response=>response.statusCode>=200&&response.statusCode<300?resolve():reject(Error('上传失败，请重试')),
+      fail:error=>reject(Error(/domain list/i.test(error.errMsg||'')?'当前微信未放行上传域名，请完全退出小程序后重试；仍失败请联系管理员':'上传中断，请重试')),
+      complete:()=>this.requests.delete(task)});
+     this.requests.add(task);
+    });return;
+   }catch(error){if(attempt===2||error.message.includes('域名'))throw error;await new Promise(resolve=>setTimeout(resolve,attempt===0?1000:3000));}
+  }
+ },
+ async uploadGroup(group,path){
+  const payload=group.map(({id,name,size,mime})=>({id,name,size,mime}));
+  const response=await this.batchRequest(path+'/files/bulk','POST',{files:payload});
+  if(!this.active())return;
+  const signed=new Map(response.files.map(row=>[row.file_id,row]));
+  const small=group.filter(f=>f.size<=10*1024*1024),large=group.filter(f=>f.size>10*1024*1024);
+  const send=async file=>{
+   try{
+    const ticket=signed.get(file.id);if(!ticket)throw Error('未取得上传地址，请重试');
+    file.reserved=true;file.error='';
+    if(ticket.confirmed){file.done=true;file.state='已上传';return;}
+    if(!file.sent){file.state='正在上传';this.progress(file);await this.put(file,ticket);file.sent=true;}
+    file.state='校验中';
+   }catch(error){file.error=error.message;file.state='上传失败';}
+   finally{this.progress(file);}
+  };
+  const drain=async largeAllowed=>{
+   while(this.active()){
+    const file=(largeAllowed&&large.shift())||small.shift();if(!file)break;
+    await send(file);
+   }
+  };
+  await Promise.all(Array.from({length:5},(_,i)=>drain(i<2)));
+  const pending=group.filter(f=>f.sent&&!f.done&&!f.error);
+  for(let i=0;i<pending.length&&this.active();){
+   let count=1;while(count<10 && i+count<pending.length && pending[i].size<=10*1024*1024 && pending[i+count].size<=10*1024*1024)count++;
+   const chunk=pending.slice(i,i+count);i+=count;
+   const result=await this.batchRequest(path+'/files/bulk-confirm','POST',{files:chunk.map(f=>f.id)});
+   if(!this.active())return;
+   const entries=new Map(result.files.map(row=>[row.file_id,row]));
+   for(const file of chunk){
+    const row=entries.get(file.id);file.done=!!row?.confirmed;
+    file.state=file.done?'已上传':'待重试';file.error=file.done?'':(row?.message||'确认失败，请重试');
+    if(!file.done)file.sent=false;this.progress(file);
+   }
+  }
+ },
+ async upload(){
+  if(this.data.busy||!this.data.local.length)return;
+  this.setData({busy:true,error:''});this.keepAwake(true);
+  try{
+   await this.requestNotice();if(!this.active())return;
+   const files=this.data.local.map(({id,name,size,mime})=>({id,name,size,mime}));
+   await this.batchRequest('/reimbursements/batches','POST',{id:this.data.id,files});
+   if(!this.active())return;
+   for(const file of this.data.local){file.reserved=true;this.progress(file);}
+   const pending=this.data.local.filter(f=>!f.done),path='/reimbursements/batches/'+this.data.id;
+   for(let i=0;i<pending.length&&this.active();i+=30)await this.uploadGroup(pending.slice(i,i+30),path);
+   if(!this.active())return;
+   this.flushProgress();
+   if(this.data.local.some(f=>!f.done)){this.setData({error:'有文件未上传成功，请重试。已上传的文件会保留。'});return;}
+   await this.start();
+  }catch(error){this.fail(error);}finally{this.keepAwake(false);if(this.active()){this.flushProgress();this.setData({busy:false});}}
+ },
  async requestNotice(){
   if(this.noticeAccepted || !this.noticeTemplate || !wx.requestSubscribeMessage)return;
   this.noticeAccepted=await new Promise(resolve=>wx.requestSubscribeMessage({
