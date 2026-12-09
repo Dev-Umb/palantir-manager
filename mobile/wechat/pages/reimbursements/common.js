@@ -17,8 +17,10 @@ const expenseCategories = [
  ['办公打印费', /办公打印|办公用品|文具|印刷|打字|复印|打印|装订|晒图|名片/],
 ];
 const otherCategory = '其他费用';
+const categoryLabels=[...expenseCategories.map(([label])=>label),otherCategory];
 const attachmentFoldLimit = 3;
 function expenseCategory(item) {
+ if (categoryLabels.includes(item.category)) return item.category;
  const firstLine = (item.description || '').split('\n')[0].trim();
  const text = firstLine.split(/(?:[，,；;]\s*)?(?:收款单位|收款方|销售方|购买方|商户名称)[为：:]/)[0].trim();
  if (!text || /(?:有限公司|有限责任公司)$/.test(text) && !/[*＊]/.test(text)) return otherCategory;
@@ -63,10 +65,28 @@ function expenseSummary(items) {
  });
  return {groups, attachmentCount:allFiles.size};
 }
-function display(r){return {...r,expenseSummary:expenseSummary(r.items||[]),versions:(r.versions||[]).map(v=>({...v,id:v.url.split('/').pop()})),state:states[r.status],total:money(r.total_cents),date:(r.created_at||'').slice(0,10),items:(r.items||[]).map(i=>({...i,shortDescription:shortDescription(i.description),total:i.cents == null ? null : money(i.cents),attachments:i.attachments.map(a=>({...a,kind:a.mime==='application/pdf'?'PDF':'图片'}))})),nodes:(r.flow?.nodes||[]).map((n,i)=>({...n,peopleText:n.people.map(p=>p.name).join('、'),state:i<r.node_index?'已通过':i===r.node_index?states[r.status]:r.status==='withdrawn'?'未执行':'待处理',decisions:(r.decisions||[]).filter(d=>d.node===i).map(d=>({...d,label:d.decision==='approve'?'同意':'驳回'}))})),fixedCc:(r.flow?.cc||[]).map(p=>p.name).join('、')||'无',extraCc:(r.cc||[]).map(p=>p.name).join('、')||'无'};}
+function nodeTone(status,index,current){
+ if(status==='approved' || index<current)return 'done';
+ if(index!==current)return 'inactive';
+ return {pending:'current',rejected:'rejected'}[status] || 'inactive';
+}
+function display(r){
+ const originals=new Map();
+ (r.items||[]).forEach((item,i)=>(item.attachments||[]).forEach((file,j)=>{
+  if(!originals.has(file.id))originals.set(file.id,{id:file.id,name:file.name,i,j});
+ }));
+ return {...r,originals:Array.from(originals.values()),expenseSummary:expenseSummary(r.items||[]),versions:(r.versions||[]).map(v=>({...v,id:v.url.split('/').pop()})),state:states[r.status],total:money(r.total_cents),date:(r.created_at||'').slice(0,10),items:(r.items||[]).map(i=>({...i,shortDescription:shortDescription(i.description),total:i.cents == null ? null : money(i.cents),attachments:i.attachments.map(a=>({...a,kind:a.mime==='application/pdf'?'PDF':'图片'}))})),nodes:(r.flow?.nodes||[]).map((n,i)=>({...n,tone:nodeTone(r.status,i,r.node_index),peopleText:n.people.map(p=>p.name).join('、'),state:i<r.node_index?'已通过':i===r.node_index?states[r.status]:r.status==='withdrawn'?'未执行':'待处理',decisions:(r.decisions||[]).filter(d=>d.node===i).map(d=>({...d,label:d.decision==='approve'?'同意':'驳回'}))})),fixedCc:(r.flow?.cc||[]).map(p=>p.name).join('、')||'无',extraCc:(r.cc||[]).map(p=>p.name).join('、')||'无'};}
 const files=new Set();api.onClear(()=>{files.forEach(p=>wx.getFileSystemManager().unlink({filePath:p,fail(){}}));files.clear();});
 async function download(url,name){const epoch=api.epoch();const data=await api.request(url,'GET',undefined,false,true);if(epoch!==api.epoch())throw Error('账号已变化');const path=wx.env.USER_DATA_PATH+'/'+Date.now()+'-'+name.replace(/[\/\\\x00-\x1f]/g,'_');await new Promise((resolve,reject)=>wx.getFileSystemManager().writeFile({filePath:path,data,success:resolve,fail:()=>reject(Error('保存失败，请检查可用空间'))}));if(epoch!==api.epoch()){wx.getFileSystemManager().unlink({filePath:path,fail(){}});throw Error('账号已变化');}files.add(path);await new Promise((resolve,reject)=>wx.shareFileMessage({filePath:path,fileName:name,success:resolve,fail:()=>reject(Error('已取消或无法导出文件，可重试'))}));}
 function validInvoiceDate(value){if(!/^\d{4}-\d{2}-\d{2}$/.test(value||''))return false;const d=new Date(value+'T00:00:00Z');return !Number.isNaN(d.getTime()) && d.toISOString().slice(0,10)===value;}
 function invoiceDescription(previous,fields){const lines=previous.trim()?previous.trim().split('\n'):[];for(const [key,label] of [['invoice_number','发票号码'],['invoice_code','发票代码'],['buyer','购买方'],['seller','销售方']]){if(typeof fields[key]!=='string' || !fields[key].trim())continue;const line=label+'：'+fields[key].trim();if(!lines.includes(line))lines.push(line);}return lines.join('\n');}
+function canViewReimbursements(){return !!api.user() && !(api.user().roles||[]).some(role=>role.name==='timebook_operator');}
+async function workspace(){
+ if(!canViewReimbursements())return null;
+ try{const summary=await api.request('/reimbursements/workspace');const latest=summary.latest_approval;
+  const latestApproval=latest?'最新：'+[latest.owner,latest.title,'¥'+money(latest.total_cents)].filter(Boolean).join(' '):'';
+  return {...summary,latestApproval,approvalAmount:money(summary.approval_cents),pendingAmount:money(summary.pending_cents)};}
+ catch{return null;}
+}
 function isAdmin(){const roles=api.user()?.roles||[];return roles.some(r=>r.name==='admin')&&!roles.some(r=>r.name==='timebook_operator');}
-module.exports={attachmentFoldLimit,shortDescription,expenseSummary,isAdmin,validInvoiceDate,invoiceDescription,timestamp,cents,money,uuid,display,download,states};
+module.exports={workspace,canViewReimbursements,categoryLabels,expenseCategory,attachmentFoldLimit,shortDescription,expenseSummary,isAdmin,validInvoiceDate,invoiceDescription,timestamp,cents,money,uuid,display,download,states};

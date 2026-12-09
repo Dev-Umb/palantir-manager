@@ -1,10 +1,23 @@
 <navigation-bar title="批量报销" back="{{true}}" color="#182331" background="#ffffff"/>
 <scroll-view scroll-y class="scrollarea" type="list"><view class="oa batch-page">
- <view class="box"><view class="heading">选择需要报销的发票</view><view class="sub">全部上传成功后即可退出。后台整理完毕后，到“我的草稿”核对并提交。</view><button class="add-files" bindtap="choose" disabled="{{busy}}">＋ 选择发票</button><view class="sub">PDF / JPG / PNG，每份不超过 100 MB<br/>每批最多 300 份，可多次添加</view></view>
- <view wx:if="{{error}}" class="error">{{error}}</view>
- <view class="box" wx:if="{{local.length}}"><view class="row"><text class="heading">已选择 {{local.length}} 份</text><text class="sub">已上传 {{completed}} 份</text></view><view class="upload-item" wx:for="{{local}}" wx:key="id"><view class="row"><text class="filename">{{item.name}}</text><button wx:if="{{!item.reserved}}" class="text-button" data-id="{{item.id}}" bindtap="remove" disabled="{{busy}}">移除</button></view><view class="sub">{{item.state}}</view><view wx:if="{{item.error}}" class="error">{{item.error}}</view></view></view>
- <view wx:if="{{task.status==='uploading' && !local.length && task.files.length}}" class="box"><view class="heading">本批文件</view><view wx:for="{{task.files}}" wx:key="id">{{item.name}} · {{item.status==='uploaded'?'已上传':'请选择此文件继续上传'}}</view></view>
- <view class="sub">上传时请保持小程序前台。上传完成后可离开，AI 会在后台继续处理。</view>
- <button wx:if="{{local.length}}" class="primary" bindtap="upload" loading="{{busy}}" disabled="{{busy}}">{{busy?'正在上传':'上传并交给 AI'}}</button>
- <button wx:if="{{task.status==='uploading' && task.files.length && !local.length && !busy}}" class="text-button" bindtap="resume">确认本批上传并开始识别</button>
+ <view class="batch-steps"><view class="{{!busy && !handedOff?'current':''}}">1. 选票待上传</view><view class="{{busy?'current':''}}">2. 上传中</view><view class="{{handedOff?'current':''}}">3. 完成可退出</view></view>
+ <view wx:if="{{handedOff}}" class="box completion">
+  <view class="success-mark">✓</view><view class="heading">全部 {{finishedCount}} 份凭证已上传成功</view>
+  <view class="safe-exit">现在可以放心退出小程序</view>
+  <view class="handoff-note">AI 在后台识别并整理草稿。所有 PDF 和图片原件都会保留，无法识别的凭证可在草稿中手工补录。</view>
+  <button class="primary" bindtap="drafts">去「我的草稿」查看进度</button><button bindtap="another">继续批量上传</button>
+ </view>
+ <block wx:else>
+  <view wx:if="{{!busy}}" class="box"><view class="heading">选择报销凭证（单批上限 300 份）</view><view class="sub">支持电子发票 PDF、快递发货单、微信支付截图及纸质收据照片。单份 ≤100 MB，每批 ≤1 GB，原件随草稿保留。</view><button class="add-files" bindtap="choose">＋ 继续添加发票 / 发货单 / 支付截图</button></view>
+  <view wx:if="{{error}}" class="error">{{error}}</view>
+  <view wx:if="{{count}}" class="box"><view class="row"><view class="heading">{{busy?'正在上传所有凭证…':'待上传清单'}}</view><text wx:if="{{busy && screenAwake}}" class="awake-badge">屏幕已保持常亮</text><text wx:else class="batch-count">{{count}} 份 · {{megabytes}} MB</text></view><view wx:if="{{!busy}}" class="file-totals"><view>PDF 文件<text>{{pdfCount}} 份</text></view><view>图片凭证<text>{{count-pdfCount}} 份</text></view></view>
+   <block wx:if="{{busy || completed}}"><view class="collection-track"><view style="width:{{percent}}%"/></view><view class="batch-count">已上传 {{completed}} / {{count}} 份（{{percent}}%）</view><view class="sub" wx:if="{{busy}}">上传中请保持前台 · 最多 5 路并发</view></block>
+   <view wx:for="{{preview}}" wx:key="id" class="upload-item"><view class="row"><text class="file-badge">{{item.mime==='application/pdf'?'PDF':'图'}}</text><text class="filename">{{item.name}}</text><button wx:if="{{item.error}}" class="text-button" data-id="{{item.id}}" bindtap="upload" disabled="{{busy}}">重试</button><button wx:elif="{{!item.reserved}}" class="text-button" data-id="{{item.id}}" bindtap="remove" disabled="{{busy}}">移除</button></view><view class="sub">{{item.state}} · {{item.sizeLabel}}</view><view wx:if="{{item.error}}" class="error">{{item.error}}</view></view>
+   <button wx:if="{{count-failedCount>3}}" class="text-button" bindtap="togglePreview">{{expanded?'收起':'展开全部文件'}}</button>
+  </view>
+ </block>
 </view></scroll-view>
+<view wx:if="{{!handedOff && count}}" class="oa-bottom"><view><view class="sub">共选 {{count}} 份 · {{megabytes}} MB</view><view>{{busy?'上传时请保持前台':'传完即可退出小程序'}}</view></view>
+ <button class="primary" wx:if="{{local.length}}" bindtap="upload" disabled="{{busy}}" loading="{{busy}}">{{busy?'正在上传':failedCount?'重试未完成文件':'上传并交给 AI'}}</button>
+ <button wx:else class="primary" bindtap="resume" disabled="{{busy || completed<count}}">确认并开始识别</button>
+</view>

@@ -11,7 +11,7 @@ async function run(page, action) {
 let navigating=false;
 function open(url){if(navigating)return;navigating=true;wx.navigateTo({url,complete(){navigating=false;},fail(error){wx.showModal({title:'无法打开页面',content:(error&&error.errMsg)||'请返回工作台后重试',showCancel:false});}});}
 function navigate(url){
- if(/^\/pages\/reimbursements\//.test(url) && wechat && typeof wechat.prepare==='function' && typeof wechat.request==='function'){
+ if(url.split('?')[0]!=='/pages/reimbursements/batch' && /^\/pages\/reimbursements\//.test(url) && wechat && typeof wechat.prepare==='function' && typeof wechat.request==='function'){
   const template = url === '/pages/reimbursements/index?approval=1' ? 'reimbursement_approval' : 'reimbursement_result';
   wechat.request([template],()=>open(url));
   return;

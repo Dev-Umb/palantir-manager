@@ -1,11 +1,18 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const commonPath=path.join(__dirname,'../pages/reimbursements/common.js');
 function common(api={onClear(){}}){const module={exports:{}};vm.runInNewContext(fs.readFileSync(commonPath,'utf8'),{module,require:()=>api,wx:{}});return module.exports;}
-function load(name,api,wx={}){let p;vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../pages/reimbursements/'+name+'.js'),'utf8'),{setTimeout,clearTimeout,console,Page:d=>p=d,require:n=>n.endsWith('/api')?api:n==='./common'?common(api):{unload(){},attach(){},requireLogin:()=>true,run(page,action){page.loaded=action().then(data=>page.setData(data));return page.loaded;}},wx});p.data=JSON.parse(JSON.stringify(p.data));p.setData=o=>Object.assign(p.data,o);return p;}
+function load(name,api,wx={}){let p;vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../pages/reimbursements/'+name+'.js'),'utf8'),{setTimeout,clearTimeout,console,Page:d=>p=d,require:n=>n.endsWith('/api')?api:n==='./common'?common(api):{unload(){},attach(){},requireLogin:()=>true,run(page,action){page.loaded=action().then(data=>page.setData(data));return page.loaded;}},wx});p.data=JSON.parse(JSON.stringify(p.data));p.setData=(changes,callback)=>{
+ for(const [key,value] of Object.entries(changes)){
+  const parts=key.split('.');let target=p.data;
+  for(const part of parts.slice(0,-1))target=target[part];
+  target[parts.at(-1)]=value;
+ }
+ callback?.();
+};return p;}
 test('money is exact and invalid values cannot become submit totals',()=>{const c=common();assert.equal(c.cents('0.10')+c.cents('0.20'),30);for(const v of ['0','-1','0.001','1e2','','01','00.10'])assert.equal(c.cents(v),null);assert.equal(c.money(30),'0.30');});
 test('submission denies missing invoices and retries same frozen payload after uncertain timeout',async()=>{const calls=[];let fail=true;const api={onClear(){},epoch:()=>1,request:async(p,m,data)=>{calls.push(JSON.parse(JSON.stringify(data)));if(fail)throw Error('timeout');return {record:{id:9}};}};let redirect;const p=load('form',api,{redirectTo:o=>redirect=o.url});p.allowed=true;p.key='one';p.data.title='差旅';p.data.note='拜访';p.data.items=[{description:'车票',amount:'0.10',attachments:[],failed:[]}];await p.submit();assert.equal(calls.length,0);p.data.items[0].attachments=[{id:'invoice'}];await p.submit();assert.equal(calls.length,1);assert.match(p.data.error,/同一申请/);p.data.title='改动';fail=false;await p.submit();assert.deepEqual(calls[0],calls[1]);assert.equal(redirect,'/pages/reimbursements/detail?id=9');});
 test('subscription denial still submits and account change discards pending authorization',async()=>{let calls=0;const api={onClear(){},epoch:()=>1,request:async(p,m,data)=>{calls++;assert.equal(data.wechat_subscribed,false);return {record:{id:1}};}};const p=load('form',api,{requestSubscribeMessage:o=>o.fail(),redirectTo(){}});p.allowed=true;p.template='template';p.key='key';Object.assign(p.data,{title:'差旅',note:'说明',items:[{description:'车票',amount:'1',attachments:[{id:'one'}],failed:[]}]});await p.submit();assert.equal(calls,1);});
-test('all reimbursement WXML handlers exist, historical IDs are precomputed and administrator-only approval controls',()=>{for(const name of ['index','form','detail','notices']){const p=load(name,{onClear(){}});const wxml=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/'+name+'.wxml'),'utf8');for(const m of wxml.matchAll(/bind(?:tap|input|change)="([^"]+)"/g))assert.equal(typeof p[m[1]],'function',name+':'+m[1]);assert.doesNotMatch(wxml,/演示审批人|审批记录|\.split\(/);}const detail=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/detail.wxml'),'utf8');assert.match(detail,/一键下载全部发票/);assert.match(detail,/class="eye-icon"/);assert.match(detail,/申请信息/);assert.match(detail,/wx:if="{{canApprove}}"/);assert.match(detail,/bindtap="decide"/);assert.doesNotMatch(detail,/data-key="info"/);});
+test('all reimbursement WXML handlers exist, historical IDs are precomputed and administrator-only approval controls',()=>{for(const name of ['index','form','detail','notices']){const p=load(name,{onClear(){}});const wxml=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/'+name+'.wxml'),'utf8');for(const m of wxml.matchAll(/bind(?:tap|input|change)="([^"]+)"/g))assert.equal(typeof p[m[1]],'function',name+':'+m[1]);assert.doesNotMatch(wxml,/演示审批人|审批记录|\.split\(/);}const detail=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/detail.wxml'),'utf8');assert.match(detail,/全部原件 ZIP/);assert.match(detail,/class="eye-icon"/);assert.match(detail,/record.owner.name/);assert.match(detail,/wx:if="{{canApprove}}"/);assert.match(detail,/bindtap="decide"/);assert.doesNotMatch(detail,/data-key="info"/);});
 
 test('empty expenses and changed account cannot submit a retained draft',async()=>{let calls=0;const api={onClear(){},epoch:()=>2,request:async()=>{calls++;return {record:{id:1}};}};const p=load('form',api,{redirectTo(){}});p.allowed=true;Object.assign(p.data,{title:'差旅',note:'说明',items:[]});await p.submit();assert.equal(calls,0);p.epoch=1;p.pending={submission_key:'old-user-draft'};await p.submit();assert.equal(calls,0);});
 test('mobile cards retain status and amount hierarchy, form keeps persistent field labels',()=>{const list=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/index.wxml'),'utf8');for(const text of ['record-footer','record-amount','item.status','item.reimbursement_id','data-scope="cc"','bindtap="open"'])assert.ok(list.includes(text),text);const form=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/form.wxml'),'utf8');for(const label of ['报销标题','报销类型','报销说明','费用说明','金额（元）'])assert.ok(form.includes('<view class="field-label">'+label+'</view>'));assert.match(form,/合计金额/);});
@@ -152,13 +159,71 @@ test('expense attachment picker keeps album and PDF paths alongside chat images'
 });
 
 test('finished batch cards disappear while drafts, progress and failed files remain visible',async()=>{
- let batches=[{id:'done',status:'completed',failed_names:[]},{id:'review',status:'attention',failed_names:[]},{id:'running',status:'processing',failed_names:[]},{id:'failed',status:'attention',failed_names:[],manual_names:['bad.pdf']},{id:'upload',status:'uploading',total:3,uploaded:2,failed_names:[]}];
+ let batches=[
+  {id:'done',status:'completed',draft_count:1,failed_names:[]},
+  {id:'review',status:'attention',draft_count:1,failed_names:[]},
+  {id:'running',status:'processing',failed_names:[]},
+  {id:'failed',status:'attention',draft_count:1,failed_names:[],manual_names:['bad.pdf']},
+  {id:'upload',status:'uploading',total:3,uploaded:2,failed_names:[]},
+  {id:'unassigned',status:'attention',draft_count:0,failed_names:['original.pdf'],manual_names:['old.pdf']},
+  {id:'stale',status:'attention',draft_count:0,failed_names:[],manual_names:['old.pdf']}
+ ];
  const draft={id:'draft',revision:1,batch_id:'done',unread:true,payload:{title:'已生成草稿',items:[{amount:'10.00'}]}};
  const api={onClear(){},query:()=>'',request:async url=>url==='/reimbursements/options'?{batch_enabled:true,capabilities:{submit:true},types:[]}:url.startsWith('/reimbursements/batches')?{records:{last_page:1,data:batches}}:{records:{last_page:1,data:[draft]}}};
  const p=load('index',api);p.data.scope='drafts';await p.refresh();
- assert.deepEqual(Array.from(p.data.batches,b=>b.id),['running','failed','upload']);assert.equal(p.data.rows[0].id,'draft');assert.equal(p.data.rows[0].total,'10.00');assert.equal(p.data.rows[0].unread,true);
+ assert.deepEqual(Array.from(p.data.batches,b=>b.id),['running','failed','upload','unassigned']);assert.equal(p.data.rows[0].id,'draft');assert.equal(p.data.rows[0].total,'10.00');assert.equal(p.data.rows[0].unread,true);
+ const unassigned=p.data.batches.find(batch=>batch.id==='unassigned');
+ assert.equal(unassigned.label,'1 份原件未生成草稿');
+ assert.equal(unassigned.manual_names.length,0);
+ assert.equal(p.data.batches.find(batch=>batch.id==='failed').label,'已整理，请查看草稿');
  batches=batches.map(b=>({...b,status:'completed',failed_names:[]}));await p.refresh();assert.equal(p.data.batches.length,0);assert.equal(p.data.rows.length,1);
+ draft.payload.items=[{amount:'10.00',description:'',attachments:[{id:'pdf'}]}];draft.manual_review_count=0;
+ await p.refresh();assert.equal(p.data.rows[0].manualCount,1);
+ draft.payload.items[0].description='现场差旅';await p.refresh();assert.equal(p.data.rows[0].manualCount,0);
  const template=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/index.wxml'),'utf8');assert.match(template,/scope==='drafts' && batches.length/);
+});
+
+test('only the drafts tab requests batches and clears the prompt after review or after the last draft leaves',async()=>{
+ const calls=[];
+ const draft={id:'active',batch_id:'batch',payload:{items:[{amount:'12.00'}]}};
+ let drafts=[draft];
+ let batch={status:'attention',draft_count:1,failed_names:[],manual_names:['original.pdf']};
+ const api={onClear(){},query:()=>'',request:async url=>{
+  calls.push(url);
+  if(url==='/reimbursements/options')return {batch_enabled:true,capabilities:{submit:true},types:[]};
+  const data=url.startsWith('/reimbursements/batches?')?[batch]:url.startsWith('/reimbursements/drafts?')?drafts:[];
+  return {records:{data,last_page:1}};
+ }};
+ const p=load('index',api);
+ for(const scope of ['mine','cc']){
+  p.data.scope=scope;await p.refresh();
+  assert.equal(p.data.batchEnabled,true);
+ }
+ assert.equal(calls.filter(url=>url.startsWith('/reimbursements/batches?')).length,0);
+ p.data.scope='drafts';await p.refresh();
+ assert.equal(p.data.batches.length,1);
+ batch={...batch,status:'completed',manual_names:[]};await p.refresh();
+ assert.equal(p.data.batches.length,0);assert.equal(p.data.rows.length,1);
+ drafts=[];batch={...batch,status:'attention',draft_count:0,manual_names:['old.pdf']};await p.refresh();
+ assert.equal(p.data.batches.length,0);assert.equal(p.data.rows.length,0);
+ assert.equal(calls.filter(url=>url.startsWith('/reimbursements/batches?')).length,3);
+});
+
+test('leaving drafts while options are loading avoids a late batch request',async()=>{
+ const calls=[];
+ let resolveOptions;
+ const options=new Promise(resolve=>{resolveOptions=resolve;});
+ const page=load('index',{onClear(){},query:()=>'',request:async url=>{
+  calls.push(url);
+  return url==='/reimbursements/options'?options:{records:{data:[],last_page:1}};
+ }});
+ page.data.scope='drafts';
+ const draftsRequest=page.refresh();
+ page.data.scope='mine';
+ const mineRequest=page.refresh();
+ resolveOptions({batch_enabled:true,capabilities:{submit:true},types:[]});
+ await Promise.all([draftsRequest,mineRequest]);
+ assert.equal(calls.some(url=>url.startsWith('/reimbursements/batches?')),false);
 });
 
 test('batch draft groups expenses, shortens displayed notes and reuses completed results for shared attachments',async()=>{
@@ -166,9 +231,9 @@ test('batch draft groups expenses, shortens displayed notes and reuses completed
  const draft={id:'batch-draft',batch_id:'batch',revision:1,payload:{title:'测试',note:'说明',type:'其他',cc:[],items}};
  const api={onClear:()=>()=>{},epoch:()=>1,request:async url=>url.endsWith('/options')?{types:['其他'],capabilities:{submit:true},users:[]}:{draft}};
  const p=load('form',api);const calls=[];p.recognizeEvidence=f=>{calls.push(f.id);f.evidenceLoaded=true;};p.onLoad({draft:'batch-draft'});await p.loaded;
- assert.equal(p.data.showExpenseDetails,false);assert.equal(p.data.expenseGroups.length,2);assert.equal(p.data.expenseGroups.reduce((s,g)=>s+g.cents,0),440000);assert.equal(calls.length,0);
+ assert.ok(p.data.expenseGroups.every(group=>!group.open));assert.equal(p.data.expenseGroups.length,2);assert.equal(p.data.expenseGroups.reduce((s,g)=>s+g.cents,0),440000);assert.equal(calls.length,0);
  assert.ok(p.data.items.every(i=>Array.from(i.shortDescription).length<=20));assert.match(p.draftPayload().items[0].description,/来源/);
- p.toggleExpenses();assert.equal(p.data.showExpenseDetails,true);p.itemInput({currentTarget:{dataset:{i:0,key:'amount'}},detail:{value:'101.00'}});assert.equal(p.data.expenseGroups.reduce((s,g)=>s+g.cents,0),440100);assert.equal(calls.length,0);
+ p.editExpense({currentTarget:{dataset:{i:0}}});p.data.expenseEditor.amount='101.00';p.saveExpense();assert.equal(p.data.expenseGroups.reduce((s,g)=>s+g.cents,0),440100);assert.equal(calls.length,0);
  p.closed=true;clearTimeout(p.draftTimer);
 });
 test('manual PDF upload does not call recognition or replace entered description and amount',async()=>{
@@ -209,7 +274,7 @@ test('a retained unreadable PDF opens on editable expenses with its original att
  const p=load('form',{onClear:()=>()=>{},epoch:()=>1,request:async url=>url.endsWith('/options')?{types:['其他'],capabilities:{submit:true},users:[]}:{draft}});
  p.recognizeEvidence=()=>assert.fail('opening a retained original should not restart recognition');
  p.onLoad({draft:'review'});await p.loaded;
- assert.equal(p.data.showExpenseDetails,false);assert.equal(p.data.reviewRows[0].files[0].name,attachment.name);assert.equal(p.data.items[0].amount,'');
+ assert.equal(p.data.reviewComplete,false);assert.equal(p.data.reviewRows.length,1);assert.equal(p.data.reviewRows[0].selected.name,attachment.name);assert.equal(p.data.items[0].amount,'');
  assert.equal(p.data.attachmentCards[0].name,'出差发票.pdf');assert.equal(p.data.attachmentCards[0].red,true);
  assert.match(p.data.attachmentCards[0].message,/手工补录/);
  p.closed=true;clearTimeout(p.draftTimer);
@@ -223,8 +288,8 @@ test('bulk review keeps originals on their own expense, folds after three, and r
  const draft={id:'layout',batch_id:'batch',revision:1,payload:{title:'分类核对',note:'',type:'其他',cc:[],items}};
  const api={onClear:()=>()=>{},epoch:()=>1,request:async url=>url.endsWith('/options')?{types:['其他'],capabilities:{submit:true},users:[]}:{draft}};
  const p=load('form',api);p.onLoad({draft:'layout'});await p.loaded;
- assert.equal(p.data.reviewRows.length,1);assert.equal(p.data.reviewRows[0].open,false);assert.equal(p.data.reviewRows[0].attentionCount,1);
- assert.deepEqual(Array.from(p.data.expenseGroups,g=>g.open),[false,false,false]);
+ assert.equal(p.data.reviewRows.length,1);assert.equal(p.data.reviewRows[0].open,true);assert.equal(p.data.reviewRows[0].attentionCount,1);
+ assert.deepEqual(Array.from(p.data.expenseGroups,g=>g.open),[false,false]);
  const tap=(dataset)=>({currentTarget:{dataset}});
  p.toggleGroup(tap({category:'住宿费'}));assert.equal(p.data.expenseGroups[0].open,true);
  assert.equal(p.data.expenseGroups[1].open,false);
@@ -232,14 +297,106 @@ test('bulk review keeps originals on their own expense, folds after three, and r
  assert.equal(p.data.rowViews[0].files[0].cardIndex,p.data.rowViews[1].files[0].cardIndex);
  assert.equal(p.data.reviewRows[0].files[0].id,'f3');
  p.itemInput({...tap({i:2,key:'description'}),detail:{value:'酒店房费'}});
- assert.equal(p.data.expenseGroups[0].fileCount,4);assert.equal(p.data.expenseGroups[0].visibleFileCount,3);
+ assert.equal(p.data.expenseGroups[0].fileCount,3);assert.equal(p.data.reviewRows[0].files[0].id,'f3');
  p.itemInput({...tap({i:2,key:'description'}),detail:{value:''}});
  p.itemInput({...tap({i:1,key:'description'}),detail:{value:'顺丰快递'}});
- assert.deepEqual(Array.from(p.data.expenseGroups,g=>g.description),['住宿费','邮寄物流费','其他费用']);
+ assert.deepEqual(Array.from(p.data.expenseGroups,g=>g.description),['住宿费','邮寄物流费']);
  p.itemInput({...tap({i:1,key:'amount'}),detail:{value:'1.21'}});
  assert.equal(p.data.expenseGroups[1].total,'1.21');assert.equal(p.data.total,'101.21');assert.equal(p.data.reviewRows[0].open,true);
  assert.equal(p.draftPayload().items[1].attachments[0],'f0');
  const w=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/form.wxml'),'utf8');
  assert.doesNotMatch(w,/wx:for="{{attachmentCards}}"/);assert.ok(w.indexOf('data-key="amount"')<w.indexOf('wx:for="{{row.files}}"'));
  p.closed=true;clearTimeout(p.draftTimer);
+});
+
+test('editing a nonstandard payment preserves the payment date, exact category and attached original',()=>{
+ const p=load('form',{epoch:()=>1,onClear(){}});
+ p.data.batchId='batch';p.data.items=[{key:'original',amount:'8.75',description:'寄资料',kind:'payment',voucher_label:'微信支付',payment_date:'2026-12-01',invoice_date:'',attachments:[{id:'file'}],failed:[]}];
+ p.refreshAttachments();p.editExpense({currentTarget:{dataset:{i:0}}});
+ assert.equal(p.data.expenseEditor.date,'2026-12-01');
+ Object.assign(p.data.expenseEditor,{amount:'12.08',description:'快递样本',date:'2026-12-02',categoryIndex:6});
+ p.saveExpense();p.refreshAttachments();
+ assert.equal(p.data.total,'12.08');assert.equal(p.data.expenseGroups[0].description,'邮寄物流费');
+ const row=p.draftPayload().items[0];
+ assert.equal(row.payment_date,'2026-12-02');assert.equal(row.invoice_date,null);assert.deepEqual(Array.from(row.attachments),['file']);
+ p.filterExpenses({currentTarget:{dataset:{filter:'nonstandard'}}});assert.equal(p.data.nonstandardOnly,true);assert.equal(p.data.nonstandardRows[0].voucherTone,'payment');
+ p.editExpense({currentTarget:{dataset:{i:0}}});p.data.expenseEditor.amount='0';p.saveExpense();assert.equal(p.data.items[0].amount,'12.08');
+});
+
+test('historical receipt without a voucher label is filterable and explicitly merging it keeps the invoice total',async()=>{
+ const api={epoch:()=>1,onClear(){},request:async()=>({})};
+ const p=load('form',api,{
+  showActionSheet:options=>options.success({tapIndex:0}),
+  showModal:options=>options.success({confirm:true})
+ });
+ p.data.batchId='original-batch';
+ p.data.items=[
+  {key:'invoice',kind:'invoice',amount:'60.00',description:'寄件',attachments:[{id:'i'}],failed:[]},
+  {key:'old',kind:'receipt',amount:'60.00',description:'纸质收据',attachments:[{id:'r'}],failed:[]}
+ ];
+ p.refreshAttachments();
+ assert.equal(p.data.reviewComplete,true);
+ assert.deepEqual(Array.from(p.data.nonstandardRows,row=>[row.key,row.voucherTone]),[['old','receipt']]);
+ p.associateEvidence({currentTarget:{dataset:{index:1,source:'old'}}});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(p.data.total,'60.00');
+ assert.equal(p.data.items.length,1);
+ assert.deepEqual(Array.from(p.data.items[0].attachments,file=>file.id),['i','r']);
+});
+
+test('approval timeline distinguishes completed, current and unexecuted nodes',()=>{
+ const oa=common();
+ const record={status:'pending',node_index:1,flow:{nodes:['部门','财务','归档'].map(name=>({name,people:[]}))}};
+ const tones=status=>Array.from(oa.display({...record,status}).nodes,node=>node.tone);
+ assert.deepEqual(tones('pending'),['done','current','inactive']);
+ assert.deepEqual(tones('approved'),['done','done','done']);
+ assert.deepEqual(tones('rejected'),['done','rejected','inactive']);
+ assert.deepEqual(tones('withdrawn'),['done','inactive','inactive']);
+});
+
+test('review confirmation regroups expenses and the invoice editor updates or clears its date',async()=>{
+ const draft={id:'review',batch_id:'batch',revision:1,payload:{type:'其他',title:'差旅报销',cc:[],items:[
+  {amount:'18.00',description:'差旅',kind:'invoice',invoice_date:'2026-12-01',attachments:[{id:'invoice',evidence_status:'completed'}]},
+  {amount:'',description:'',voucher_label:'快递发货单',attachments:[{id:'waybill',evidence_status:'attention'}]}
+ ]}};
+ let confirmed;const calls=[];
+ const api={onClear:()=>()=>{},epoch:()=>1,request:async(url,method)=>{
+  if(url.endsWith('/options'))return {types:['其他'],capabilities:{submit:true},users:[]};
+  if(method==='POST')calls.push(url);
+  return {draft};
+ }};
+ const p=load('form',api,{showActionSheet:options=>options.success({tapIndex:0}),showModal:options=>{confirmed=options.success;}});
+ p.onLoad({draft:'review'});await p.loaded;
+ const event=(dataset,value)=>({currentTarget:{dataset},detail:{value}});
+ try {
+  await p.submit();assert.match(p.data.error,/红点附件/);assert.deepEqual(calls,[]);
+  p.resolveEvidence(event({index:1}));assert.equal(confirmed,undefined);
+  p.setCategory(event({i:1},6));
+  p.itemInput(event({i:1,key:'amount'},'11.20'));
+  p.itemInput(event({i:1,key:'description'},'寄送资料'));
+  assert.equal(p.data.reviewRows.length,1);
+  p.resolveEvidence(event({index:1}));await confirmed({confirm:true});
+  assert.deepEqual(calls,['/reimbursements/uploads/waybill/evidence/review']);
+  assert.equal(p.data.reviewRows.length,0);assert.equal(p.data.reviewComplete,true);
+  assert.equal(p.data.expenseGroups.find(g=>g.description==='邮寄物流费').total,'11.20');
+  assert.equal(p.data.total,'29.20');
+  p.filterExpenses(event({filter:'nonstandard'}));
+  assert.deepEqual(Array.from(p.data.nonstandardRows,r=>r.voucherTone),['waybill']);
+  p.editExpense(event({i:0}));
+  p.editorField(event({key:'categoryIndex'},'3'));
+  p.editorField(event({key:'amount'},'20.05'));
+  p.editorField(event({key:'description'},'改'.repeat(25)));
+  p.editorField(event({key:'date'},'2026-12-08'));p.saveExpense();
+  let invoice=p.draftPayload().items[0];
+  assert.equal(invoice.description,'改'.repeat(20));assert.equal(invoice.category,'交通费');
+  assert.equal(invoice.invoice_date,'2026-12-08');assert.equal(p.data.total,'31.25');
+  p.editExpense(event({i:0}));p.clearEditorDate();p.saveExpense();invoice=p.draftPayload().items[0];
+  assert.equal(invoice.invoice_date,null);assert.deepEqual(Array.from(invoice.attachments),['invoice']);
+  p.data.items[0].attachments[0].evidence_status='processing';p.refreshAttachments();
+  await p.submit();assert.match(p.data.error,/请等待识别/);assert.equal(calls.length,1);
+  p.data.items[0].attachments[0].evidence_status='completed';p.refreshAttachments();
+  p.associateEvidence(event({index:1,source:p.data.items[1].key}));await confirmed({confirm:true});
+  assert.equal(p.data.items.length,1);assert.equal(p.data.total,'20.05');
+  assert.deepEqual(Array.from(p.draftPayload().items[0].attachments),['invoice','waybill']);
+ } finally {p.closed=true;clearTimeout(p.draftTimer);}
 });

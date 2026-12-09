@@ -18,12 +18,11 @@ test('chat keeps sender outside scrolling content and preserves all confirmation
  assert.match(chat,/bindtap="retryAi"/);assert.match(chat,/bindtap="copySource"/);
  assert.match(chat,/class="chat-question"/);assert.match(chat,/class="chat-response"/);
 });
-test('notifications preserve permission gates and separate pagination without auto-read',()=>{
+test('notifications preserve permission gates and scoped pagination without auto-read',()=>{
  const template=fs.readFileSync(path.join(__dirname,'../pages/tools/notifications.wxml'),'utf8');
- assert.match(template,/wx:if="{{item.can_view_project}}"/);
- assert.match(template,/wx:if="{{item.project_url}}"/);
- for(const handler of ['previous','next','tenderPrevious','tenderNext','read'])assert.ok(template.includes('bindtap="'+handler+'"'));
- assert.match(template,/wx:if="{{!item.read_at}}"/);
+ assert.match(template,/item.version_id \|\| item.kind==='ai' \|\| item.project_id/);
+ for(const handler of ['selectNoticeScope','noticePage','read','openInbox'])assert.ok(template.includes('bindtap="'+handler+'"'));
+ assert.match(template,/!item.read_at/);
  const source=fs.readFileSync(path.join(__dirname,'../pages/tools/tools.js'),'utf8');
  const helper=source.slice(source.indexOf('function notificationRows'),source.indexOf('Page({'));
  const context={};vm.runInNewContext(helper,context);

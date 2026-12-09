@@ -1,24 +1,36 @@
-<navigation-bar title="工作台" back="{{false}}" color="#182331" background="#ffffff" /><scroll-view class="scrollarea" scroll-y type="list"><view class="content preview-screen"><view wx:if="{{error}}" class="error">{{error}}<button class="small" bindtap="refresh">重试</button></view><view wx:if="{{loading}}" class="loading">正在加载…</view><block wx:if="{{user}}">
-<view wx:if="{{canProcurement}}" class="box procurement-entry" data-kind="procurement" bindtap="openTool"><view class="name">招采信息 <text>›</text></view><view class="sub">按采购方式筛选 · 查看完整公告</view></view>
-<view class="overview box">
- <view class="row"><text class="label">未回款 · 元</text><button class="text-button" bindtap="projects">查看项目 ›</button></view>
- <view class="hero-money">{{unpaid}}</view>
- <view class="sub">当前账号可见范围<text wx:if="{{coverage}}"> · {{coverage}}</text></view>
- <view class="overview-stats">
-  <view class="stat"><view class="label">已发生金额</view><view class="stat-value">{{occurred}}</view></view>
-  <view class="stat"><view class="label">已回款</view><view class="stat-value">{{paid}}</view></view>
-  <view class="stat"><view class="label">项目</view><view class="stat-value">{{projectCount}}</view></view>
- </view>
+<navigation-bar title="工作台" back="{{false}}" color="#182331" background="#ffffff" /><scroll-view class="scrollarea" scroll-y type="list"><view class="content preview-screen home-screen"><view wx:if="{{error}}" class="error">{{error}}<button class="small" bindtap="refresh">重试</button></view><view wx:if="{{loading}}" class="loading">正在加载…</view><block wx:if="{{user}}">
+<view wx:if="{{canApprove}}" class="home-banner approval-banner" role="button" bindtap="approvals">
+ <view class="banner-icon"><image src="/assets/icons/stamp@3x.png"/></view><view class="banner-copy"><view class="banner-title">我的审批{{workspace?' · 待办 '+workspace.approvals+' 笔':''}}</view><view class="banner-sub">{{workspace?workspace.latestApproval || '待审金额 ¥'+workspace.approvalAmount:'查看当前节点的报销申请'}}</view></view><view class="banner-action">去审批 ›</view>
 </view>
-<button wx:if="{{canApprove}}" class="oa-entry" bindtap="approvals"><text>OA 审批</text><text class="oa-entry-action">报销待办 ›</text></button>
-<view wx:if="{{canReimburse}}" class="quick business-actions reimbursement-actions"><button class="manual-reimbursement" bindtap="createReimbursement">发起报销</button><button class="batch-reimbursement" bindtap="batchReimbursement">批量报销</button></view>
-<view class="quick business-actions project-actions"><button class="new-project" wx:if="{{canCreate}}" bindtap="create">＋ 新建项目</button><button class="search-project" bindtap="projects">⌕ 查询项目</button></view>
+<view wx:if="{{canReimburse && workspace.ai_drafts}}" class="home-banner draft-banner" role="button" bindtap="reviewDraft">
+ <view class="banner-icon"><image src="/assets/icons/spark@3x.png"/></view><view class="banner-copy"><view class="banner-title">AI 草稿已完成 · {{workspace.ai_drafts}} 份待核对</view><view class="banner-sub">{{workspace.manual_originals?'含 '+workspace.manual_originals+' 份原件待手工补录，点击直达':'点击查看原件、核对金额与说明'}}</view></view><view class="banner-action">核对 ›</view>
+</view>
+<view class="home-card finance-card">
+ <view class="home-row"><text class="finance-label">未回款金额（元）</text><view class="home-link" role="button" bindtap="projects">全部项目 ›</view></view>
+ <view class="finance-amount">{{unpaid==='—'?'—':'¥'+unpaid}}</view>
+ <view class="home-row"><text class="metric-label">整体回款进度</text><text class="ratio">{{collectionPercent==null?'—':collectionPercent+'%'}}</text></view>
+ <view class="progress-track"><view class="progress-fill" style="width:{{collectionPercent || 0}}%"/></view>
+ <view class="finance-stats"><view><text>已发生金额</text><view>{{occurred}}</view></view><view><text>已回款</text><view class="paid">{{paid}}</view></view><view><text>在管项目</text><view>{{projectCount}} 个</view></view></view>
+ <view wx:if="{{coverage}}" class="coverage">{{coverage}}</view>
+</view>
+<view class="home-card shortcuts">
+ <view wx:if="{{canReimburse && workspace.batch_enabled}}" class="shortcut" role="button" bindtap="batchReimbursement"><view class="tile-icon primary-tile"><image src="/assets/icons/batch@3x.png"/><view class="fast-badge">极速</view></view><text>批量报销</text></view>
+ <view wx:if="{{canViewReimbursements}}" class="shortcut" role="button" bindtap="reimbursements"><view class="tile-icon blue-tile"><image src="/assets/icons/receipt@3x.png"/></view><text>我的报销</text></view>
+ <view wx:if="{{canCreate}}" class="shortcut" role="button" bindtap="create"><view class="tile-icon green-tile"><image src="/assets/icons/plus@3x.png"/></view><text>新建项目</text></view>
+ <view wx:if="{{canProcurement}}" class="shortcut" role="button" data-kind="procurement" bindtap="openTool"><view class="tile-icon amber-tile"><image src="/assets/icons/radar@3x.png"/></view><text>招采信息</text></view>
+</view>
+<view wx:if="{{canViewReimbursements}}" class="home-card expense-progress"><view class="home-row"><text class="card-title">我的报销进度</text><view class="home-link" role="button" bindtap="reimbursements">查看全部 ›</view></view>
+ <view class="progress-panels"><view class="progress-panel" role="button" bindtap="drafts"><view class="home-row"><text>我的草稿</text><text class="draft-count">{{workspace?workspace.drafts:'—'}} 份</text></view><view class="panel-value">{{workspace.latest_title || '查看草稿'}}</view></view>
+ <view class="progress-panel" role="button" bindtap="pending"><view class="home-row"><text>审批中（只读）</text><text class="pending-count">{{workspace?workspace.pending:'—'}} 笔</text></view><view class="panel-value">{{workspace?'¥'+workspace.pendingAmount:'查看申请'}}</view></view></view>
+</view>
 <view class="section row"><text class="heading">待处理</text><button class="text-button" data-kind="notifications" bindtap="openTool">全部通知 {{count}} ›</button></view>
 <view class="box group">
  <view wx:for="{{notices}}" wx:key="id" class="line row" data-kind="notifications" bindtap="openTool"><view class="grow"><view class="name">{{item.type_label}}</view><view class="sub ellipsis">{{item.project_name}}</view></view><text class="arrow">›</text></view>
  <view wx:if="{{!notices.length && !loading}}" class="line sub" data-kind="notifications" bindtap="openTool">{{count?'查看全部待处理通知 ›':'暂无待处理通知'}}</view>
 </view>
 <view class="section row"><text class="heading">最近项目</text><button class="text-button" bindtap="projects">全部 ›</button></view>
-<view wx:for="{{projects}}" wx:key="id" class="project-card" data-id="{{item.id}}" bindtap="openProject"><view class="name">{{item.name}}</view><view class="row"><text class="sub grow ellipsis">{{item.customer}}</text><text class="tag {{item.statusTone}}">{{item.status}}</text></view></view>
+<view wx:for="{{projects}}" wx:key="id" class="project-card" data-id="{{item.id}}" bindtap="openProject"><view class="row"><text class="name grow">{{item.name}}</text><text class="tag {{item.statusTone}}">{{item.status}}</text></view>
+ <view class="home-row"><text class="sub ellipsis">{{item.customer}}</text><text class="sub" wx:if="{{item.collectionPercent!=null}}">回款 {{item.collectionPercent}}%</text></view><view wx:if="{{item.collectionPercent!=null}}" class="collection-track"><view style="width:{{item.collectionPercent}}%"/></view>
+ <view class="project-foot"><text class="sub">{{item.code}}</text><text class="balance">未回款 {{item.unpaidText==='—'?'—':'¥'+item.unpaidText}}</text></view></view>
 <view wx:if="{{!loading && !error && !projects.length}}" class="empty">暂无可见项目</view>
 </block></view></scroll-view>
