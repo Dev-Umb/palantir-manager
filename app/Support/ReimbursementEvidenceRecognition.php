@@ -16,7 +16,7 @@ class ReimbursementEvidenceRecognition
 {
     public function __construct(private InvoiceMemoryWorkspace $workspace) {}
 
-    public function normalize(array $response, array $pages, bool $skipNonEvidence = false): array
+    public function normalize(array $response, array $pages, bool $skipNonEvidence = false, bool $independentPages = false): array
     {
         $data = Validator::make($response, [
             'skipped_pages' => ['sometimes', 'array', 'max:50'],
@@ -60,12 +60,13 @@ class ReimbursementEvidenceRecognition
                 $amount = sprintf('%d.%02d', intdiv($cents, 100), $cents % 100);
             }
             $originalAmount = $amount;
-            if ($item['number'] && isset($numbers[$item['number']])) {
+            $numberKey = ($independentPages ? $page.':' : '').$item['number'];
+            if ($item['number'] && isset($numbers[$numberKey])) {
                 $amount = null;
                 $warnings[] = '识别到重复凭证号，请核对是否为同一票据的重复联或截图。';
             }
             if ($item['number']) {
-                $numbers[$item['number']] = true;
+                $numbers[$numberKey] = true;
             }
             $nights = ($item['type'] ?? null) === '住宿费' && isset($item['lodging_nights']) ? (int) $item['lodging_nights'] : null;
             $lodgingNote = '';
@@ -104,21 +105,8 @@ class ReimbursementEvidenceRecognition
     public function recognize(StoredAttachment $attachment, array $previous = [], bool $skipNonEvidence = false): array
     {
         return $this->workspace->run(function (string $directory) use ($attachment, $previous, $skipNonEvidence): array {
-            $source = Storage::disk($attachment->disk)->readStream($attachment->object_key);
-            if (! is_resource($source)) {
-                throw new UnexpectedValueException('附件无法读取。');
-            }
             $path = $directory.'/source';
-            $output = fopen($path, 'wb');
-            try {
-                $size = stream_copy_to_stream($source, $output, 20971521);
-            } finally {
-                fclose($source);
-                fclose($output);
-            }
-            if ($size !== $attachment->size || ! hash_equals($attachment->sha256, hash_file('sha256', $path))) {
-                throw new UnexpectedValueException('附件完整性校验失败。');
-            }
+            $this->copyVerified($attachment, $path, $skipNonEvidence ? 100 * 1024 * 1024 : 20 * 1024 * 1024);
             $pages = 1;
             if ($attachment->mime_type === 'application/pdf') {
                 $info = $this->run(['pdfinfo', $path]);
@@ -167,6 +155,70 @@ class ReimbursementEvidenceRecognition
 
             return ['status' => ! $complete ? 'processing' : ($issues ? 'attention' : 'completed'), 'items' => $items, 'issues' => $issues, 'pages' => $pages, 'done_pages' => $done];
         });
+    }
+
+    /** @param array<string, StoredAttachment> $attachments Indexed by batch file ID. */
+    public function recognizeSinglePageGroup(array $attachments): array
+    {
+        return $this->workspace->run(function (string $directory) use ($attachments): array {
+            $files = [];
+            $images = [];
+            foreach ($attachments as $id => $attachment) {
+                $path = $directory.'/'.$id;
+                try {
+                    $this->copyVerified($attachment, $path, 2 * 1024 * 1024);
+                    if (! preg_match('/^Pages:\s+1\s*$/m', $this->run(['pdfinfo', $path]))) {
+                        continue;
+                    }
+                    $this->run(['pdftoppm', '-singlefile', '-scale-to', '2200', '-jpeg', '-jpegopt', 'quality=85', $path, $path]);
+                    $images[] = Image::fromPath($path.'.jpg');
+                    $files[count($images)] = $id;
+                } catch (UnexpectedValueException) {
+                    continue;
+                }
+            }
+            if (! $images) {
+                return [];
+            }
+            $pages = array_keys($files);
+            $response = ReimbursementEvidenceAgent::make(skipNonEvidence: true)->prompt(
+                '这些图片来自不同文件。按图片顺序编号 '.implode('、', $pages).'，以图片编号作为 page。每张独立提取，不跨图片合并费用。',
+                attachments: $images, provider: 'aimon', timeout: 100
+            );
+            $normalized = $this->normalize(json_decode($response->text, true, flags: JSON_THROW_ON_ERROR), $pages, true, independentPages: true);
+            $results = [];
+            foreach ($files as $page => $id) {
+                $items = [];
+                foreach (collect($normalized['items'])->where('page', $page) as $item) {
+                    $items[] = [...$item, 'page' => 1, 'id' => '1-'.(count($items) + 1)];
+                }
+                $issues = collect($normalized['issues'])->where('page', $page)->map(fn ($issue) => [...$issue, 'page' => 1])->values()->all();
+                $results[$id] = ['status' => $issues ? 'attention' : 'completed', 'items' => $items, 'issues' => $issues, 'pages' => 1, 'done_pages' => [1]];
+            }
+
+            return $results;
+        });
+    }
+
+    private function copyVerified(StoredAttachment $attachment, string $path, int $limit): void
+    {
+        if ($attachment->size > $limit) {
+            throw new UnexpectedValueException('附件超过当前识别大小限制。');
+        }
+        $source = Storage::disk($attachment->disk)->readStream($attachment->object_key);
+        if (! is_resource($source)) {
+            throw new UnexpectedValueException('附件无法读取。');
+        }
+        $output = fopen($path, 'wb');
+        try {
+            $size = stream_copy_to_stream($source, $output, $attachment->size + 1);
+        } finally {
+            fclose($source);
+            fclose($output);
+        }
+        if ($size !== $attachment->size || ! hash_equals($attachment->sha256, hash_file('sha256', $path))) {
+            throw new UnexpectedValueException('附件完整性校验失败。');
+        }
     }
 
     private function run(array $command): string

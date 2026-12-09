@@ -5,7 +5,15 @@ test('uploads have at most three concurrent requests and partial failure never s
 test('fully uploaded batch starts once after uploads and no work continues after account switch',async()=>{let epoch=1,started=0;const p=load({epoch:()=>epoch,request:async()=>({})});p.data.local=[{id:'a'}];p.send=async f=>f.done=true;p.refresh=async()=>{};p.start=async()=>started++;await p.upload();assert.equal(started,1);epoch=2;p.addFiles([{name:'x.pdf',path:'x',size:2}]);assert.equal(p.data.local.length,1);});
 test('TOS upload does not use application cookies and waits for confirmation',async()=>{const calls=[];const p=load({request:async(url,method,data)=>{calls.push(url);return {url:'https://bucket.tos-s3-cn-beijing.volces.com/a',headers:{'Content-Type':'application/pdf'}};}},{getFileSystemManager:()=>({readFile:o=>o.success({data:new ArrayBuffer(2)})}),request:o=>{assert.equal(o.header.Cookie,undefined);assert.equal(o.method,'PUT');queueMicrotask(()=>o.success({statusCode:200}));return {abort(){}};}});p.data.id='batch';const f={id:'file',name:'a.pdf',size:2,mime:'application/pdf'};p.data.local=[f];await p.send(f);assert.equal(f.done,true);assert.equal(calls[1],'/reimbursements/batches/batch/files/file/confirm');});
 test('all batch template actions exist and manual entry remains visible',()=>{const p=load();const wxml=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/batch.wxml'),'utf8');for(const m of wxml.matchAll(/(?:bind(?:tap|input|change)|catchtouchmove)="([^"]+)"/g))assert.equal(typeof p[m[1]],'function',m[1]);const index=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/index.wxml'),'utf8');assert.match(index,/bindtap="create"/);assert.match(index,/bindtap="batch"/);assert.doesNotMatch(wxml,/bindtap="submit"|聊天框/);});
-test('after handoff user goes directly to drafts without classification or task-detail UI',async()=>{let target;const p=load({request:async()=>({})},{redirectTo:o=>target=o.url});p.data.task={files:[{id:'a',status:'uploaded'}]};p.refresh=async()=>{};await p.start();assert.equal(target,'/pages/reimbursements/index?scope=drafts');const template=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/batch.wxml'),'utf8');assert.doesNotMatch(template,/review-sheet|调整分类|重新识别|按类型整理的草稿/);assert.match(template,/上传并交给 AI/);});
+test('after durable handoff user sees exit acknowledgement before opening drafts',async()=>{
+ let target,modal,started=false;
+ const p=load({request:async(path,method,data)=>{
+  if(method==='POST'){assert.equal(data.draft_notice,true);started=true;return {batch:{status:'processing',draft_notice_requested:true}};}
+  return {batch:{status:'uploading',files:[{id:'a',status:'uploaded'}]}};
+ }},{requestSubscribeMessage:o=>o.success({result:'accept'}),showModal:o=>{assert.ok(started);modal=o;},redirectTo:o=>target=o.url});
+ p.noticeTemplate='result';await p.requestNotice();const pending=p.start();await new Promise(r=>setImmediate(r));
+ assert.match(modal.title,/可以退出/);assert.match(modal.content,/体验版/);assert.equal(target,undefined);modal.complete();await pending;
+ assert.equal(target,'/pages/reimbursements/index?scope=drafts');const template=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/batch.wxml'),'utf8');assert.doesNotMatch(template,/review-sheet|调整分类|重新识别|按类型整理的草稿/);assert.match(template,/上传并交给 AI/);});
 
 test('domain rejection offers restart guidance without asserting configuration is missing',async()=>{const calls=[];const p=load({request:async url=>{calls.push(url);return {url:'https://bucket.tos-s3-cn-beijing.volces.com/a',headers:{}};}},{getFileSystemManager:()=>({readFile:o=>o.success({data:new ArrayBuffer(2)})}),request:o=>{queueMicrotask(()=>o.fail({errMsg:'request:fail url not in domain list'}));return {abort(){}};}});p.data.id='batch';const f={id:'file',name:'a.pdf',size:2,mime:'application/pdf'};p.data.local=[f];await p.send(f);assert.match(f.error,/当前微信未放行上传域名/);assert.doesNotMatch(f.error,/尚未配置/);assert.equal(f.done,undefined);assert.equal(calls.length,1);});
 
@@ -29,4 +37,15 @@ test('accepts exactly 100 MiB and keeps that file when another exceeds the limit
  assert.equal(p.data.local.length,1);
  assert.equal(p.data.local[0].path,'ok');
  assert.match(p.data.error,/100 MB/);
+});
+
+test('resuming keeps the confirmed file and reuses the missing upload reservation',()=>{
+ const p=load();p.data.task={files:[{id:'saved',name:'a.pdf',size:1,mime:'application/pdf',status:'uploaded'},{id:'missing',name:'b.pdf',size:2,mime:'application/pdf',status:'uploading'}]};
+ p.addFiles([{path:'local-b',name:'b.pdf',size:2}]);
+ assert.equal(p.data.local.length,1);assert.equal(p.data.local[0].id,'missing');assert.equal(p.data.totalBytes,3);
+});
+
+test('unconfirmed upload prevents exit acknowledgement and start even after returning',async()=>{
+ const requests=[];const p=load({request:async(path,method)=>{requests.push(method);return {batch:{status:'uploading',files:[{id:'a',status:'uploaded'},{id:'b',status:'uploading'}]}};}},{showModal:()=>assert.fail('premature acknowledgement')});
+ await assert.rejects(p.start(),/全部文件上传成功/);assert.deepEqual(requests,['GET']);
 });

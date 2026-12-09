@@ -82,9 +82,9 @@ class ReimbursementBatchController extends Controller
     public function start(Request $request, ReimbursementBatch $batch): JsonResponse
     {
         $this->access($request, $batch);
-        $data = $request->validate(['files' => ['required', 'array', 'min:1', 'max:300'], 'files.*' => ['uuid', 'distinct']]);
-        $this->service->start($batch, $data['files']);
+        $data = $request->validate(['files' => ['required', 'array', 'min:1', 'max:300'], 'files.*' => ['uuid', 'distinct'], 'draft_notice' => ['sometimes', 'boolean']]);
+        $this->service->start($batch, $data['files'], $request->boolean('draft_notice'));
 
-        return response()->json(['batch' => $this->service->present($batch)]);
+        return response()->json(['batch' => $this->service->present($batch->refresh())]);
     }
 }

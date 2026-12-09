@@ -3,7 +3,10 @@
 namespace Tests\Feature;
 
 use App\Actions\ReimbursementBatchService;
+use App\Integrations\Wechat\WechatClient;
+use App\Jobs\NotifyReimbursementDraftsReady;
 use App\Jobs\ProcessReimbursementInvoice;
+use App\Jobs\ProcessReimbursementInvoiceGroup;
 use App\Models\Permission;
 use App\Models\ReimbursementBatch;
 use App\Models\ReimbursementBatchFile;
@@ -17,6 +20,9 @@ use App\Models\StoredAttachment;
 use App\Models\User;
 use App\Support\ReimbursementEvidenceRecognition;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -188,16 +194,20 @@ class ReimbursementBatchTest extends TestCase
         $this->actingAs($this->owner)->postJson('/reimbursements/batches/'.$batch->id.'/files/'.$bad->id.'/confirm')->assertUnprocessable();
     }
 
-    public function test_start_only_selected_uploads_and_repeated_start_does_not_dispatch_again(): void
+    public function test_start_waits_for_every_reserved_upload_and_repeated_start_does_not_dispatch_again(): void
     {
         $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id]);
         $a = ReimbursementBatchFile::factory()->create(['batch_id' => $batch->id, 'status' => 'uploaded']);
         $b = ReimbursementBatchFile::factory()->create(['batch_id' => $batch->id]);
         $s = app(ReimbursementBatchService::class);
-        $s->start($batch, [$a->id]);
-        $s->start($batch, [$a->id]);
-        Queue::assertPushed(ProcessReimbursementInvoice::class, 1);
-        $this->assertSame('excluded', $b->fresh()->status);
+        $this->actingAs($this->owner)->postJson('/reimbursements/batches/'.$batch->id.'/start', ['files' => [$a->id]])->assertUnprocessable();
+        Queue::assertNothingPushed();
+        $b->update(['status' => 'uploaded', 'mime' => 'image/png']);
+        $this->postJson('/reimbursements/batches/'.$batch->id.'/start', ['files' => [$a->id]])->assertUnprocessable();
+        $s->start($batch, [$a->id, $b->id]);
+        $s->start($batch, [$a->id, $b->id]);
+        Queue::assertPushed(ProcessReimbursementInvoice::class, 2);
+        $this->assertSame('queued', $b->fresh()->status);
     }
 
     public function test_splits_300_into_six_drafts_and_preserves_manual_edits_on_retry(): void
@@ -310,12 +320,12 @@ class ReimbursementBatchTest extends TestCase
         }
     }
 
-    public function test_non_evidence_file_completes_without_empty_draft_and_preserves_original(): void
+    public function test_non_evidence_image_completes_without_empty_draft_and_preserves_original(): void
     {
         Queue::fake();
         $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
         $upload = ReimbursementUpload::factory()->create(['user_id' => $this->owner->id]);
-        $file = ReimbursementBatchFile::factory()->create(['batch_id' => $batch->id, 'status' => 'queued', 'upload_id' => $upload->id]);
+        $file = ReimbursementBatchFile::factory()->create(['batch_id' => $batch->id, 'mime' => 'image/png', 'status' => 'queued', 'upload_id' => $upload->id]);
         ReimbursementUpload::factory()->create(['user_id' => $this->owner->id, 'stored_attachment_id' => $upload->stored_attachment_id]);
         $recognizer = \Mockery::mock(ReimbursementEvidenceRecognition::class);
         $recognizer->shouldReceive('recognize')->with(\Mockery::type(StoredAttachment::class), [], true)->once()
@@ -405,6 +415,114 @@ class ReimbursementBatchTest extends TestCase
         $this->postJson('/reimbursements', [...$data, 'batch_review_confirmed' => true])->assertCreated();
         $this->assertTrue($file->fresh()->reviewed);
         $this->assertNotNull($draft->fresh()->version_id);
+    }
+
+    public function test_300_small_pdfs_schedule_60_group_requests_without_duplicate_handoff(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id]);
+        $ids = ReimbursementBatchFile::factory()->count(300)->create(['batch_id' => $batch->id, 'status' => 'uploaded'])->modelKeys();
+        $service = app(ReimbursementBatchService::class);
+        $service->start($batch, $ids);
+        $service->start($batch, $ids);
+        $jobs = Queue::pushed(ProcessReimbursementInvoiceGroup::class);
+        $this->assertCount(60, $jobs);
+        $this->assertEqualsCanonicalizing($ids, $jobs->flatMap(fn ($job) => $job->fileIds)->all());
+        Queue::assertNotPushed(ProcessReimbursementInvoice::class);
+        Queue::assertNotPushed(NotifyReimbursementDraftsReady::class);
+    }
+
+    public function test_group_job_preserves_successes_and_requeues_only_unprocessed_originals(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+        $success = $this->recognized($batch);
+        $remaining = $this->recognized($batch);
+        $success->update(['status' => 'queued']);
+        $remaining->update(['status' => 'queued']);
+        $recognizer = $this->mock(ReimbursementEvidenceRecognition::class);
+        $recognizer->shouldReceive('recognizeSinglePageGroup')->once()->andReturn([
+            $success->id => ['status' => 'completed', 'items' => [['id' => '1-1', 'page' => 1, 'description' => '交通费', 'amount' => '15.00']], 'issues' => []],
+        ]);
+        $job = new ProcessReimbursementInvoiceGroup($batch->id, [$success->id, $remaining->id]);
+        $service = app(ReimbursementBatchService::class);
+        $job->handle($recognizer, $service);
+        Queue::assertPushed(ProcessReimbursementInvoice::class, fn ($single) => $single->fileId === $remaining->id);
+        $this->assertSame('processing', $batch->fresh()->status);
+        $job->failed(new \RuntimeException);
+        Queue::assertNotPushed(ProcessReimbursementInvoice::class, fn ($single) => $single->fileId === $success->id);
+        (new ProcessReimbursementInvoice($remaining->id))->failed(new \RuntimeException);
+        $items = ReimbursementDraft::sole()->payload['items'];
+        $this->assertEqualsCanonicalizing(['15.00', ''], array_column($items, 'amount'));
+        $this->assertEqualsCanonicalizing([$success->upload_id, $remaining->upload_id], collect($items)->pluck('attachments.0')->all());
+    }
+
+    public function test_reconcile_restores_failed_and_empty_pdfs_then_owner_reviews_and_submits_originals(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'attention']);
+        $reviewer = User::factory()->create();
+        ReimbursementWorkflow::findOrFail(1)->update(['definition' => ['nodes' => [['name' => '审批', 'mode' => 'any', 'people' => [$reviewer->id]]], 'cc' => [], 'triggers' => []]]);
+        $ids = [];
+        foreach (['failed', 'recognized'] as $status) {
+            $file = $this->recognized($batch);
+            $file->update(['status' => $status, 'result' => ['sources' => [], 'recognition' => ['status' => 'completed']]]);
+            $upload = ReimbursementUpload::findOrFail($file->upload_id);
+            $bytes = '%PDF-test-'.$status;
+            $stored = StoredAttachment::findOrFail($upload->stored_attachment_id);
+            $stored->update(['disk' => 'local', 'object_key' => $file->id, 'sha256' => hash('sha256', $bytes), 'size' => strlen($bytes)]);
+            Storage::disk('local')->put($file->id, $bytes);
+            $ids[] = $upload->id;
+        }
+        $this->artisan('reimbursements:reconcile-batches')->assertSuccessful();
+        $this->artisan('reimbursements:reconcile-batches')->assertSuccessful();
+        $draft = ReimbursementDraft::sole();
+        $this->assertCount(2, $draft->payload['items']);
+        $this->assertEqualsCanonicalizing($ids, collect($draft->payload['items'])->pluck('attachments.0')->all());
+        $this->assertSame(['', ''], array_column($draft->payload['items'], 'amount'));
+        $this->actingAs($this->owner)->getJson('/reimbursements/drafts/'.$draft->id)->assertJsonPath('draft.batch_pending_review', 2);
+        $items = array_map(fn ($row) => [...$row, 'description' => '业务出差', 'amount' => '10.00'], $draft->payload['items']);
+        $data = [...$draft->payload, 'items' => $items, 'note' => '业务出差', 'draft_id' => $draft->id, 'draft_revision' => $draft->revision, 'submission_key' => (string) Str::uuid(), 'batch_review_confirmed' => true];
+        $this->postJson('/reimbursements', $data)->assertUnprocessable();
+        foreach ($ids as $id) {
+            $this->postJson('/reimbursements/uploads/'.$id.'/evidence/review')->assertOk();
+        }
+        $this->postJson('/reimbursements', $data)->assertCreated();
+    }
+
+    public function test_reconciliation_leaves_originals_already_used_in_manual_drafts_alone(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'attention']);
+        $file = $this->recognized($batch);
+        $file->update(['status' => 'failed']);
+        $draft = ReimbursementDraft::create(['id' => (string) Str::uuid(), 'user_id' => $this->owner->id, 'payload' => ['items' => [['attachments' => [$file->upload_id]]]]]);
+        ReimbursementUpload::whereKey($file->upload_id)->update(['draft_id' => $draft->id]);
+        $this->artisan('reimbursements:reconcile-batches')->assertSuccessful();
+        $this->assertSame($draft->id, ReimbursementDraft::sole()->id);
+        $this->assertSame($draft->id, ReimbursementUpload::find($file->upload_id)->draft_id);
+    }
+
+    public function test_subscribed_batch_sends_one_trial_reminder_only_after_all_drafts_exist(): void
+    {
+        config(['wechat.notify.enabled' => true, 'wechat.appid' => 'test', 'wechat.secret' => 'test', 'wechat.notify.templates.reimbursement_result.id' => 'result']);
+        DB::table('wechat_account_bindings')->insert(['user_id' => $this->owner->id, 'appid' => 'test', 'openid' => hash('sha256', 'owner'), 'openid_encrypted' => Crypt::encryptString('owner'), 'version' => (string) Str::uuid(), 'created_at' => now(), 'updated_at' => now()]);
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id]);
+        $file = $this->recognized($batch);
+        $file->update(['status' => 'uploaded']);
+        $service = app(ReimbursementBatchService::class);
+        $service->start($batch, [$file->id], true);
+        $service->finish($batch);
+        Queue::assertNotPushed(NotifyReimbursementDraftsReady::class);
+        $file->update(['status' => 'recognized']);
+        $this->recognized($batch, '加油费');
+        $service->finish($batch);
+        $service->finish($batch);
+        Queue::assertPushed(NotifyReimbursementDraftsReady::class, 1);
+        Http::fake(['*/cgi-bin/token*' => Http::response(['access_token' => 'test']), '*/subscribe/send*' => Http::response(['errcode' => 0])]);
+        $job = new NotifyReimbursementDraftsReady($batch->id);
+        $job->handle(app(WechatClient::class));
+        $job->handle(app(WechatClient::class));
+        Http::assertSentCount(2);
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/subscribe/send') && $request['touser'] === 'owner' && $request['miniprogram_state'] === 'trial' && $request['page'] === 'pages/login/login?notice=drafts' && str_contains($request['data']['thing5']['value'], '2份'));
+        $this->assertSame('sent', $batch->fresh()->draft_notice_status);
+        $this->assertDatabaseCount('reimbursements', 0);
     }
 
     public function test_disabled_feature_and_unprivileged_access(): void

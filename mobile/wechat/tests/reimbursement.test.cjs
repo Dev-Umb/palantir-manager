@@ -152,11 +152,11 @@ test('expense attachment picker keeps album and PDF paths alongside chat images'
 });
 
 test('finished batch cards disappear while drafts, progress and failed files remain visible',async()=>{
- let batches=[{id:'done',status:'completed',failed_names:[]},{id:'review',status:'attention',failed_names:[]},{id:'running',status:'processing',failed_names:[]},{id:'failed',status:'attention',failed_names:['bad.pdf']},{id:'upload',status:'uploading',failed_names:[]}];
+ let batches=[{id:'done',status:'completed',failed_names:[]},{id:'review',status:'attention',failed_names:[]},{id:'running',status:'processing',failed_names:[]},{id:'failed',status:'attention',failed_names:[],manual_names:['bad.pdf']},{id:'upload',status:'uploading',total:3,uploaded:2,failed_names:[]}];
  const draft={id:'draft',revision:1,batch_id:'done',unread:true,payload:{title:'已生成草稿',items:[{amount:'10.00'}]}};
  const api={onClear(){},query:()=>'',request:async url=>url==='/reimbursements/options'?{batch_enabled:true,capabilities:{submit:true},types:[]}:url.startsWith('/reimbursements/batches')?{records:{last_page:1,data:batches}}:{records:{last_page:1,data:[draft]}}};
  const p=load('index',api);p.data.scope='drafts';await p.refresh();
- assert.deepEqual(Array.from(p.data.batches,b=>b.id),['running','failed']);assert.equal(p.data.rows[0].id,'draft');assert.equal(p.data.rows[0].total,'10.00');assert.equal(p.data.rows[0].unread,true);
+ assert.deepEqual(Array.from(p.data.batches,b=>b.id),['running','failed','upload']);assert.equal(p.data.rows[0].id,'draft');assert.equal(p.data.rows[0].total,'10.00');assert.equal(p.data.rows[0].unread,true);
  batches=batches.map(b=>({...b,status:'completed',failed_names:[]}));await p.refresh();assert.equal(p.data.batches.length,0);assert.equal(p.data.rows.length,1);
  const template=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/index.wxml'),'utf8');assert.match(template,/scope==='drafts' && batches.length/);
 });
@@ -201,4 +201,16 @@ test('submission accepts a blank invoice date alongside a dated expense', async 
  assert.equal(requests[0].manual_submission, true);
  assert.equal(requests[0].items[0].invoice_date, null);
  assert.equal(requests[0].items[1].invoice_date, '2026-12-01');
+});
+
+test('a retained unreadable PDF opens on editable expenses with its original attachment',async()=>{
+ const attachment={id:'original',name:'出差发票.pdf',mime:'application/pdf',evidence_status:'attention',evidence_result:{items:[],issues:[{page:1,message:'请手工补录费用'}]}};
+ const draft={id:'review',batch_id:'bulk',revision:1,payload:{title:'报销',type:'其他',cc:[],items:[{amount:'',description:'出差发票.pdf：请手工补录费用',attachments:[attachment]}]}};
+ const p=load('form',{onClear:()=>()=>{},epoch:()=>1,request:async url=>url.endsWith('/options')?{types:['其他'],capabilities:{submit:true},users:[]}:{draft}});
+ p.recognizeEvidence=()=>assert.fail('opening a retained original should not restart recognition');
+ p.onLoad({draft:'review'});await p.loaded;
+ assert.equal(p.data.showExpenseDetails,true);assert.equal(p.data.items[0].amount,'');
+ assert.equal(p.data.attachmentCards[0].name,'出差发票.pdf');assert.equal(p.data.attachmentCards[0].red,true);
+ assert.match(p.data.attachmentCards[0].message,/手工补录/);
+ p.closed=true;clearTimeout(p.draftTimer);
 });

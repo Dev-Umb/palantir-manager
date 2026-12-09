@@ -115,7 +115,7 @@ class ReimbursementController extends Controller
 
     public function options(Request $request): JsonResponse
     {
-        return response()->json(['users' => User::whereDoesntHave('roles', fn ($q) => $q->where('name', 'timebook_operator'))->orderBy('name')->get(['id', 'name']), 'types' => config('reimbursements.types'), 'batch_enabled' => (bool) config('reimbursements.batch_enabled'), 'wechat_template' => config('wechat.notify.templates.reimbursement_result.id'), ...$this->capabilities($request)]);
+        return response()->json(['users' => User::whereDoesntHave('roles', fn ($q) => $q->where('name', 'timebook_operator'))->orderBy('name')->get(['id', 'name']), 'types' => config('reimbursements.types'), 'draft_notice_template' => config('wechat.notify.enabled') ? config('wechat.notify.templates.reimbursement_result.id') : null, 'batch_enabled' => (bool) config('reimbursements.batch_enabled'), 'wechat_template' => config('wechat.notify.templates.reimbursement_result.id'), ...$this->capabilities($request)]);
     }
 
     public function show(Request $request, ReimbursementVersion $version): JsonResponse|Response
