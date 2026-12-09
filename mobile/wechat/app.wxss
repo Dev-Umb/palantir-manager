@@ -102,3 +102,5 @@ label{display:block;margin-bottom:14rpx;color:#526172}
 .project-state{align-self:flex-start}
 .preview-screen .project-foot .balance{font-size:24rpx;white-space:nowrap;margin:0}
 .preview-screen .project-foot{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:12rpx;margin-top:14rpx}
+
+.tap-active { opacity: 0.72; }
