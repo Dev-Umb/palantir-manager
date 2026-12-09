@@ -1,10 +1,12 @@
 const api=require('../../services/api'),u=require('../../utils/page'),oa=require('./common'),attachments=require('../../services/attachments');
-Page({data:{record:null,loading:false,error:'',progress:true,cc:true,busy:false,canApprove:false,decisionNote:'',decisionResult:''},onLoad(o){this.id=o.id;u.attach(this,{record:null,canApprove:false,decisionNote:'',decisionResult:'',busy:false});},onUnload:u.unload,onShow(){if(u.requireLogin())this.refresh();},refresh(){if(this.data.busy)return;this.setData({canApprove:false,record:null});return u.run(this,async()=>{await api.session();const record=oa.display((await api.request('/reimbursements/versions/'+this.id)).record);return {record,canApprove:oa.isAdmin()&&record.can_decide};});},toggle(e){const k=e.currentTarget.dataset.key;this.setData({[k]:!this.data[k]});},version(e){u.navigate('/pages/reimbursements/detail?id='+e.currentTarget.dataset.id);},resubmit(){u.navigate('/pages/reimbursements/form?id='+this.id);},
+Page({data:{record:null,loading:false,error:'',progress:true,cc:true,busy:false,canApprove:false,decisionNote:'',decisionResult:''},onLoad(o){this.id=o.id;this.approvalEntry=o.approval==='1';u.attach(this,{record:null,showOriginals:false,approvalEntry:false,rejectSheet:false,canApprove:false,decisionNote:'',decisionResult:'',busy:false});},onUnload:u.unload,onShow(){if(u.requireLogin())this.refresh();},refresh(){if(this.data.busy)return;this.setData({canApprove:false,record:null});return u.run(this,async()=>{await api.session();const record=oa.display((await api.request('/reimbursements/versions/'+this.id)).record);return {record,approvalEntry:this.approvalEntry && oa.isAdmin(),canApprove:this.approvalEntry&&oa.isAdmin()&&record.can_decide};});},toggle(e){const k=e.currentTarget.dataset.key;this.setData({[k]:!this.data[k]});},version(e){u.navigate('/pages/reimbursements/detail?id='+e.currentTarget.dataset.id+(this.approvalEntry?'&approval=1':''));},resubmit(){u.navigate('/pages/reimbursements/form?id='+this.id);},
  toggleGroup(e){
   const groups=this.data.record.expenseSummary.groups;
   const index=groups.findIndex(group=>group.description===e.currentTarget.dataset.category);
   if(index>=0)this.setData({['record.expenseSummary.groups['+index+'].open']:!groups[index].open});
  },
+ toggleOriginals(){this.setData({showOriginals:!this.data.showOriginals});},
+ openReject(){if(this.data.canApprove&&!this.data.busy)this.setData({rejectSheet:true});},closeReject(){if(!this.data.busy)this.setData({rejectSheet:false});},
  note(e){if(!this.data.busy)this.setData({decisionNote:e.detail.value});},
  async withdraw(){
   const record=this.data.record;
@@ -41,7 +43,7 @@ Page({data:{record:null,loading:false,error:'',progress:true,cc:true,busy:false,
    const response=await api.request('/reimbursements/versions/'+record.id+'/decision','POST',{node_index:record.node_index,decision,note});
    if(!current())return;
    const updated=oa.display(response.record);
-   this.setData({record:updated,canApprove:oa.isAdmin()&&updated.can_decide,decisionNote:'',decisionResult:decision==='approve'?'已提交通过意见':'已驳回'});
+   this.setData({rejectSheet:false,record:updated,canApprove:this.approvalEntry&&oa.isAdmin()&&updated.can_decide,decisionNote:'',decisionResult:decision==='approve'?'已提交通过意见':'已驳回'});
   }catch(error){
    if(current()){
     refresh=error.status===403||error.status===409;

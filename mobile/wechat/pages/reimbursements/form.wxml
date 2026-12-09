@@ -1,65 +1,78 @@
 <template name="expenseRow">
  <view class="expense-line">
-  <view class="row"><text class="heading">{{editable?'费用 '+(i+1):(row.description || '待补录费用')}}</text>
-   <button wx:if="{{editable && canRemove}}" class="delete-icon-button" aria-label="删除费用 {{i+1}}" disabled="{{busy || uploading}}" data-i="{{i}}" bindtap="remove"><view class="trash-icon"><view class="trash-lid"/><view class="trash-bin"/></view></button>
-   <text wx:if="{{!editable}}" class="summary-money">{{row.amount?'¥'+row.amount:'待补金额'}}</text>
+  <view class="row"><text class="heading">费用 {{i+1}}</text>
+   <button wx:if="{{canRemove}}" class="delete-icon-button" aria-label="删除费用 {{i+1}}" disabled="{{busy || uploading}}" data-i="{{i}}" bindtap="remove"><view class="trash-icon"><view class="trash-lid"/><view class="trash-bin"/></view></button>
   </view>
-  <block wx:if="{{editable}}">
    <view class="field-label">费用说明</view><textarea class="expense-description" disabled="{{busy || loading}}" placeholder="费用说明，不超过20字" maxlength="20" value="{{row.description}}" data-i="{{i}}" data-key="description" bindinput="itemInput"/>
    <view class="expense-fields">
     <view class="expense-field"><view class="field-label">金额（元）</view><input disabled="{{busy || loading}}" type="digit" placeholder="0.00" value="{{row.amount}}" data-i="{{i}}" data-key="amount" bindinput="itemInput"/></view>
-    <view class="expense-field"><view class="field-label">开票日期（选填）</view><view class="date-control"><picker mode="date" value="{{row.invoice_date}}" disabled="{{busy || loading}}" data-i="{{i}}" data-key="invoice_date" bindchange="itemInput"><view class="date-value {{row.invoice_date?'':'placeholder'}}">{{row.invoice_date || '选择日期'}}</view></picker><button wx:if="{{row.invoice_date}}" class="clear-date" aria-label="清除开票日期" disabled="{{busy || loading}}" data-i="{{i}}" data-key="invoice_date" bindtap="clearDate">×</button></view></view>
+    <view class="expense-field"><view class="field-label">{{row.kind && row.kind!=='invoice'?'支付日期':'开票日期'}}（选填）</view><view class="date-control"><picker mode="date" value="{{row.kind && row.kind!=='invoice'?row.payment_date:row.invoice_date}}" disabled="{{busy || loading}}" data-i="{{i}}" data-key="{{row.kind && row.kind!=='invoice'?'payment_date':'invoice_date'}}" bindchange="itemInput"><view class="date-value {{row.invoice_date?'':'placeholder'}}">{{(row.kind && row.kind!=='invoice'?row.payment_date:row.invoice_date) || '选择日期'}}</view></picker><button wx:if="{{row.invoice_date || row.payment_date}}" class="clear-date" aria-label="清除开票日期" disabled="{{busy || loading}}" data-i="{{i}}" data-key="{{row.kind && row.kind!=='invoice'?'payment_date':'invoice_date'}}" bindtap="clearDate">×</button></view></view>
    </view>
-  </block>
-  <button wx:if="{{row.files.length && editable}}" class="text-button disclosure" data-i="{{i}}" bindtap="toggleFiles">附件 {{row.files.length}} 份<text wx:if="{{row.attentionCount}}" class="invoice-error"> · {{row.attentionCount}} 份待处理</text> · {{row.open?'收起':'展开'}}</button>
-  <block wx:if="{{!editable || row.open}}">
+  <button wx:if="{{row.files.length}}" class="text-button disclosure" data-i="{{i}}" bindtap="toggleFiles">附件 {{row.files.length}} 份<text wx:if="{{row.attentionCount}}" class="invoice-error"> · {{row.attentionCount}} 份待处理</text> · {{row.open?'收起':'展开'}}</button>
+  <block wx:if="{{row.open}}">
    <view wx:for="{{row.files}}" wx:for-item="file" wx:key="key" class="invoice-file">
     <view class="invoice-top" data-index="{{file.cardIndex}}" bindtap="previewAttachment"><view class="grow"><view class="invoice-name">{{file.name}}</view><view class="invoice-status">{{file.stateLabel}} · 预览原件</view></view></view>
     <view wx:if="{{file.message}}" class="invoice-error">{{file.message}}</view>
-    <view class="invoice-actions" wx:if="{{file.red || editable}}">
+    <view class="invoice-actions">
      <button wx:if="{{file.red && (!file.failed || file.localBatch)}}" class="text-button" data-index="{{file.cardIndex}}" bindtap="retryEvidence">重试</button>
      <button wx:if="{{file.failed && !file.localBatch}}" class="text-button" disabled="{{uploading}}" data-i="{{i}}" data-j="{{file.j}}" bindtap="retry">重试</button>
      <button wx:if="{{file.red && file.id}}" class="text-button" data-index="{{file.cardIndex}}" bindtap="associateEvidence">关联已有费用</button>
-     <button wx:if="{{file.red && file.id}}" class="text-button" data-index="{{file.cardIndex}}" bindtap="resolveEvidence">已手工核对</button>
-     <button wx:if="{{editable && batchId && file.canApply}}" class="text-button" disabled="{{busy || loading}}" data-i="{{i}}" data-j="{{file.j}}" bindtap="applyInvoice">核对发票</button>
-     <button wx:if="{{editable && batchId && file.canRecognize}}" class="text-button" disabled="{{busy || loading}}" data-i="{{i}}" data-j="{{file.j}}" bindtap="recognize">识别发票</button>
-     <button wx:if="{{editable}}" class="text-button remove-invoice" disabled="{{busy || uploading}}" data-i="{{i}}" data-j="{{file.j}}" data-failed="{{file.failed}}" bindtap="removeFile">移除</button>
+     <button wx:if="{{file.red && file.id}}" class="text-button" data-index="{{file.cardIndex}}" bindtap="resolveEvidence">确认已核对</button>
+     <button class="text-button remove-invoice" disabled="{{busy || uploading}}" data-i="{{i}}" data-j="{{file.j}}" data-failed="{{file.failed}}" bindtap="removeFile">移除</button>
     </view>
    </view>
   </block>
-  <button wx:if="{{editable}}" disabled="{{busy || uploading || atLimit && row.files.length}}" class="add-invoice" data-i="{{i}}" bindtap="choose">{{uploading?'上传中…':'＋ 添加发票（图片 / PDF）'}}</button>
+  <button disabled="{{busy || uploading || atLimit && row.files.length}}" class="add-invoice" data-i="{{i}}" bindtap="choose">{{uploading?'上传中…':'＋ 添加发票（图片 / PDF）'}}</button>
  </view>
 </template>
-<navigation-bar title="报销申请" back="{{true}}" color="#182331" background="#ffffff"/><scroll-view scroll-y class="scrollarea" type="list"><view wx:if="{{draftStatus}}" class="draft-save" bindtap="retryDraft">{{draftStatus}} · 仅自己可见</view><button wx:if="{{draftConflict}}" bindtap="reloadDraft">重新打开最新草稿</button><view class="oa form-space">
-<view class="box" wx:if="{{batchId && reviewRows.length}}">
- <view class="heading">待补录或核对（{{reviewRows.length}} 项）</view>
- <block wx:for="{{reviewRows}}" wx:for-item="row" wx:key="key"><template is="expenseRow" data="{{row,i:row.rowIndex,editable:true,canRemove:items.length>1,atLimit:items.length>=50,busy,uploading,loading,batchId}}"/></block>
-</view><view class="box"><view class="heading">申请信息</view><view class="field-label">报销标题</view><input disabled="{{busy || loading}}" placeholder="例如：客户拜访差旅报销" value="{{title}}" maxlength="120" data-key="title" bindinput="input"/><view class="field-label">报销类型</view><picker range="{{typeLabels}}" value="{{typeIndex}}" bindchange="type"><view class="field">{{typeLabels[typeIndex]}} ▾</view></picker><view class="field-label">报销说明</view><textarea disabled="{{busy || loading}}" placeholder="报销说明" value="{{note}}" maxlength="2000" data-key="note" bindinput="input"/></view><view wx:if="{{batchId}}" class="box">
- <view class="heading">费用汇总</view>
- <view wx:for="{{expenseGroups}}" wx:for-item="group" wx:key="description">
-  <view class="draft-summary-row"><view>{{group.description}}<text class="sub"> · {{group.count}} 笔</text></view><text class="draft-summary-money">{{group.pending===group.count?'待补金额':'¥'+group.total}}</text></view>
-  <view wx:if="{{group.pending && group.pending<group.count}}" class="invoice-error">{{group.pending}} 笔待补金额</view>
-  <view wx:if="{{group.reviewCount}}" class="sub">{{group.reviewCount}} 笔在上方核对</view>
-  <block wx:if="{{!showExpenseDetails && group.rows.length}}">
-   <button class="text-button disclosure" data-category="{{group.description}}" bindtap="toggleGroup">{{group.open?'收起':'展开'}}{{group.visibleFileCount?' '+group.visibleFileCount+' 份附件':'费用明细'}}</button>
-   <block wx:if="{{group.open}}"><block wx:for="{{group.rows}}" wx:for-item="idx" wx:key="*this"><template is="expenseRow" data="{{row:rowViews[idx],i:idx,editable:false,busy,uploading,loading,batchId}}"/></block></block>
-  </block>
+<template name="reviewExpense">
+ <view class="review-expense">
+  <view class="row expense-info"><view class="grow"><view class="voucher-line"><text class="voucher-label {{row.voucherTone}}">{{row.voucher}}</text><text class="expense-purpose">{{row.description || '待填写说明'}}</text></view>
+   <view class="expense-meta">{{row.kind && row.kind!=='invoice'?'支付日期':'开票日期'}}：{{row.kind && row.kind!=='invoice'?row.payment_date || '未填写':row.invoice_date || '未填写'}}{{row.files.length?' · '+row.files[0].name:''}}</view></view><text class="draft-summary-money">{{row.amount?'¥'+row.amount:'待补金额'}}</text></view>
+  <view wx:if="{{row.warning}}" class="expense-meta">{{row.warning}}</view>
+  <view class="expense-links"><view wx:if="{{row.files.length}}" role="button" class="original-link" data-i="{{row.rowIndex}}" bindtap="previewRow">原件{{row.files.length>1?' ('+row.files.length+')':''}}</view><view role="button" class="edit-link" data-i="{{row.rowIndex}}" bindtap="editExpense">修改金额/说明</view></view>
  </view>
- <button class="text-button" bindtap="toggleExpenses">{{showExpenseDetails?'返回分类核对':'逐笔修改费用'}}</button>
+</template>
+<navigation-bar title="{{batchId?'核对报销草稿':'报销申请'}}" back="{{true}}" color="#182331" background="#ffffff"/><scroll-view scroll-y class="scrollarea" type="list"><view wx:if="{{draftStatus}}" class="draft-save" bindtap="retryDraft">{{draftStatus}} · 仅自己可见</view><button wx:if="{{draftConflict}}" bindtap="reloadDraft">重新打开最新草稿</button><view class="oa form-space">
+<view class="box exception-box" wx:if="{{batchId && reviewRows.length}}">
+ <view class="row"><view class="heading">待手工补录 / 需核对（{{reviewRows.length}} 项）</view><text class="exception-caption">原件已保留</text></view>
+ <view wx:for="{{reviewRows}}" wx:for-item="row" wx:key="key" class="exception-card">
+  <view class="row"><view class="grow"><view class="file-heading" role="button" data-i="{{row.rowIndex}}" bindtap="editExpense"><text class="voucher-label {{row.voucherTone}}">{{row.voucher}}</text><text class="exception-file">{{row.selected.name}}</text><image class="edit-glyph" src="/assets/icons/edit@3x.png" aria-label="编辑费用"/></view><view class="exception-reason">{{row.selected.message || row.selected.stateLabel}}</view></view><view class="edit-link" role="button" data-index="{{row.selected.cardIndex}}" bindtap="previewAttachment">预览</view></view>
+  <picker wx:if="{{row.files.length>1}}" range="{{row.files}}" range-key="name" data-i="{{row.rowIndex}}" bindchange="selectReviewFile"><view class="expense-meta">切换原件（{{row.files.length}} 份） ▾</view></picker>
+  <view class="edit-pair"><view><view class="entry-label">归类大类</view><picker range="{{categoryLabels}}" value="{{row.categoryIndex}}" data-i="{{row.rowIndex}}" bindchange="setCategory"><view class="compact-field">{{row.category}} ▾</view></picker></view><view><view class="entry-label">金额（元）*</view><input type="digit" placeholder="如 120.00" value="{{row.amount}}" data-i="{{row.rowIndex}}" data-key="amount" bindinput="itemInput"/></view></view>
+  <view class="entry-label">费用说明（≤20 字）*</view><input value="{{row.description}}" maxlength="20" data-i="{{row.rowIndex}}" data-key="description" bindinput="itemInput" placeholder="填写实际费用用途"/>
+  <view class="exception-actions"><button wx:if="{{row.selected.red && (!row.selected.failed || row.selected.localBatch)}}" data-index="{{row.selected.cardIndex}}" bindtap="retryEvidence">重新识别</button><button wx:if="{{row.selected.failed && !row.selected.localBatch}}" data-i="{{row.rowIndex}}" data-j="{{row.selected.j}}" bindtap="retry">重新上传</button><button wx:if="{{row.selected.id}}" class="confirm-review" data-index="{{row.selected.cardIndex}}" bindtap="resolveEvidence">确认已核对</button></view>
+ </view>
 </view>
-
-<view class="box">
- <button bindtap="chooseAttachments" disabled="{{busy || uploading || loading}}">＋ 批量添加 PDF / 图片</button>
- <view class="sub">{{batchId?'批量识别结果，请核对后提交。':'上传附件后自行填写费用，不进行自动识别。'}}</view>
+<view wx:if="{{batchId}}" class="box review-summary">
+ <view class="heading">费用汇总与逐笔核对（{{expenseGroups.length}} 大类 · {{groupedCount}} 笔）</view>
+ <view class="review-tools"><view class="review-filter {{!nonstandardOnly?'active':''}}" role="button" data-filter="all" bindtap="filterExpenses">按大类核对</view><view class="review-filter special {{nonstandardOnly?'active':''}}" role="button" data-filter="nonstandard" bindtap="filterExpenses">非标凭证（{{nonstandardRows.length}}）</view><view wx:if="{{!nonstandardOnly && expenseGroups.length}}" class="expand-all" role="button" bindtap="expandGroups">{{allExpanded?'全收起':'全展开'}}</view></view>
+ <block wx:if="{{nonstandardOnly}}"><block wx:for="{{nonstandardRows}}" wx:for-item="row" wx:key="key"><template is="reviewExpense" data="{{row}}"/></block><view wx:if="{{!nonstandardRows.length}}" class="sub">暂无已核对的非标凭证</view></block>
+ <block wx:else><view class="category-card" wx:for="{{expenseGroups}}" wx:for-item="group" wx:key="description">
+  <view class="category-toggle" role="button" data-category="{{group.description}}" bindtap="toggleGroup"><view class="row"><view class="category-name"><view class="category-dot" style="background:{{group.color}}"/><text>{{group.description}}</text><text class="expense-meta">{{group.count}} 笔</text></view><text class="group-total">{{group.pending===group.count?'待补金额':'¥'+group.total}}</text><image class="category-arrow {{group.open?'open':''}}" src="/assets/icons/chevronDown@3x.png"/></view>
+  </view>
+  <view wx:if="{{group.open}}" class="category-body"><block wx:for="{{group.rows}}" wx:for-item="idx" wx:key="*this"><template is="reviewExpense" data="{{row:rowViews[idx]}}"/></block></view>
+ </view></block>
+</view>
+<view class="{{batchId?'batch-expense-tools':'box'}}">
+ <view wx:if="{{batchId}}" class="batch-expense-actions">
+  <button disabled="{{busy || uploading || items.length>=50}}" bindtap="add">＋ 手动新增一笔费用</button>
+  <button disabled="{{busy || uploading || loading}}" bindtap="chooseAttachments">＋ 追加 PDF / 图片</button>
+ </view>
+ <block wx:else>
+  <button bindtap="chooseAttachments" disabled="{{busy || uploading || loading}}">＋ 批量添加 PDF / 图片</button>
+  <view class="sub">上传附件后自行填写费用，不进行自动识别。</view>
+ </block>
  <view wx:for="{{pendingUploads}}" wx:for-item="file" wx:key="key" class="sub" data-index="{{file.cardIndex}}" bindtap="previewAttachment">{{file.name}} · {{file.stateLabel}}</view>
 </view>
-<block wx:if="{{showExpenseDetails || !batchId}}">
- <block wx:for="{{rowViews}}" wx:for-item="row" wx:key="key"><view wx:if="{{!row.needsReview}}" class="box"><template is="expenseRow" data="{{row,i:row.rowIndex,editable:true,canRemove:items.length>1,atLimit:items.length>=50,busy,uploading,loading,batchId}}"/></view></block>
- <button disabled="{{busy || uploading || items.length>=50}}" bindtap="add">＋ 添加费用</button>
+<block wx:if="{{!batchId}}">
+ <block wx:for="{{rowViews}}" wx:for-item="row" wx:key="key"><view wx:if="{{!row.needsReview}}" class="box"><template is="expenseRow" data="{{row,i:row.rowIndex,canRemove:items.length>1,atLimit:items.length>=50,busy,uploading,loading}}"/></view></block>
+ <button class="manual-add-expense" disabled="{{busy || uploading || items.length>=50}}" bindtap="add">＋ 添加费用</button>
 </block>
-<view class="box"><view class="heading">追加知会人</view><checkbox-group bindchange="cc"><label wx:for="{{users}}" wx:key="id" class="cc-person"><checkbox value="{{item.id}}" checked="{{item.checked}}" disabled="{{busy || loading}}"/>{{item.name}}</label></checkbox-group></view></view></scroll-view><view wx:if="{{error}}" class="submit-error">{{error}}</view><view class="oa-bottom row"><view><view class="total-label">合计金额</view><view class="total-amount">¥{{total}}</view></view><button class="primary" loading="{{busy}}" disabled="{{busy || uploading || loading}}" bindtap="submit">提交申请</button></view>
 
-<view wx:if="{{invoiceReview}}" class="invoice-review-mask" catchtouchmove="stopReviewTouch">
+<view class="box"><view class="heading">申请信息</view><view class="field-label">报销标题</view><input disabled="{{busy || loading}}" placeholder="例如：客户拜访差旅报销" value="{{title}}" maxlength="120" data-key="title" bindinput="input"/><view class="field-label">报销类型</view><picker range="{{typeLabels}}" value="{{typeIndex}}" bindchange="type"><view class="field">{{typeLabels[typeIndex]}} ▾</view></picker><view class="field-label">报销说明</view><textarea disabled="{{busy || loading}}" placeholder="报销说明" value="{{note}}" maxlength="2000" data-key="note" bindinput="input"/><view wx:if="{{users.length}}" class="field-label">追加知会人</view><checkbox-group class="cc-choices" bindchange="cc"><label wx:for="{{users}}" wx:key="id" class="cc-person"><checkbox value="{{item.id}}" checked="{{item.checked}}" disabled="{{busy || loading}}"/>{{item.name}}</label></checkbox-group></view></view></scroll-view><view wx:if="{{error}}" class="submit-error">{{error}}</view><view class="oa-bottom row"><view><view wx:if="{{batchId && (reviewRows.length || reviewComplete)}}" class="total-label {{reviewRows.length?'review-pending':'review-ready'}}">{{reviewRows.length?'还有 '+reviewRows.length+' 项待补录':'已全部核对 · 共 '+items.length+' 笔'}}</view><view wx:else class="total-label">合计金额</view><view class="total-amount">¥{{total}}</view></view><button class="primary {{batchId && reviewRows.length?'review-pending':''}}" loading="{{busy}}" disabled="{{busy || uploading || loading}}" bindtap="submit">提交申请</button></view>
+
+<view wx:if="{{invoiceReview}}" class="invoice-review-mask invoice-confirm-mask" catchtouchmove="stopReviewTouch">
  <view class="invoice-review-sheet" role="dialog" aria-label="核对发票信息">
   <view class="review-header"><view class="review-title">核对发票信息</view><view class="review-file-name">{{invoiceReview.name}}</view></view>
   <scroll-view scroll-y type="list" class="review-scroll">
@@ -70,3 +83,23 @@
   <view class="review-actions"><button bindtap="cancelInvoiceReview">暂不填入</button><button class="review-confirm" bindtap="confirmInvoiceReview">确认填入</button></view>
  </view>
 </view>
+
+<view wx:if="{{expenseEditor}}" class="invoice-review-mask" catchtouchmove="stopReviewTouch"><view class="expense-sheet" role="dialog" aria-label="编辑单笔费用">
+ <view class="review-header"><view class="row"><view class="grow"><view class="review-title">编辑单笔费用</view><view class="file-heading"><text class="voucher-label {{expenseEditor.voucherTone}}">{{expenseEditor.voucher}}</text><text class="expense-meta">{{expenseEditor.files[0].name}}</text></view></view><view wx:if="{{expenseEditor.files.length}}" role="button" class="edit-link" data-i="{{expenseEditor.rowIndex}}" bindtap="previewRow">看原件</view></view></view>
+ <scroll-view scroll-y type="list" class="editor-scroll" style="height:{{editorHeight}}px"><view class="oa editor-fields">
+ <view wx:if="{{expenseEditor.warning}}" class="sub">{{expenseEditor.warning}}</view>
+ <view class="edit-pair"><view><view class="entry-label">归类大类</view><picker range="{{categoryLabels}}" value="{{expenseEditor.categoryIndex}}" data-key="categoryIndex" bindchange="editorField"><view class="field">{{categoryLabels[expenseEditor.categoryIndex]}} ▾</view></picker></view><view><view class="entry-label">金额（元）*</view><input type="digit" value="{{expenseEditor.amount}}" data-key="amount" bindinput="editorField"/></view></view>
+ <view class="entry-label">费用说明（≤20 字）*</view><input value="{{expenseEditor.description}}" maxlength="20" data-key="description" bindinput="editorField"/>
+ <view class="entry-label">{{expenseEditor.kind && expenseEditor.kind!=='invoice'?'支付日期':'开票日期'}}（选填）</view><view class="editor-date"><picker mode="date" value="{{expenseEditor.date}}" data-key="date" bindchange="editorField"><view class="field">{{expenseEditor.date || '选择日期'}}</view></picker><view wx:if="{{expenseEditor.date}}" role="button" class="edit-link" bindtap="clearEditorDate">清除日期</view></view>
+ <view wx:if="{{expenseEditor.files.length===1 && (expenseEditor.nonstandard || expenseEditor.needsReview) && expenseEditor.files[0].id}}" role="button" class="associate-link" data-source="{{expenseEditor.key}}" data-index="{{expenseEditor.files[0].cardIndex}}" bindtap="associateEvidence">关联已有费用作为补充凭证（不重复计费）</view>
+ <view role="button" class="manage-files" bindtap="toggleEditorFiles">管理附件（{{expenseEditor.files.length}}） {{expenseEditor.manageFiles?'▴':'▾'}}</view>
+ <block wx:if="{{expenseEditor.manageFiles}}"><view wx:for="{{expenseEditor.files}}" wx:for-item="file" wx:key="key" class="file-management"><view>{{file.name}}</view><view class="file-ops">
+ <button wx:if="{{file.canApply}}" data-i="{{expenseEditor.rowIndex}}" data-j="{{file.j}}" bindtap="applyInvoice">核对发票</button><button wx:if="{{file.canRecognize}}" data-i="{{expenseEditor.rowIndex}}" data-j="{{file.j}}" bindtap="recognize">识别发票</button>
+ <button wx:if="{{expenseEditor.files.length>1 && file.id && (file.red || expenseEditor.nonstandard)}}" data-index="{{file.cardIndex}}" bindtap="associateEvidence">关联费用</button><button data-i="{{expenseEditor.rowIndex}}" data-j="{{file.j}}" data-failed="{{file.failed}}" bindtap="removeFile">移除</button></view></view>
+ <button data-i="{{expenseEditor.rowIndex}}" bindtap="choose" disabled="{{uploading || busy}}">添加附件</button></block>
+ <view wx:if="{{expenseEditor.error || error}}" class="error">{{expenseEditor.error || error}}</view>
+ </view></scroll-view>
+ <view class="editor-actions"><button class="delete-expense" bindtap="deleteEdited" disabled="{{items.length<2 || busy}}">删除</button><button class="cancel-expense" bindtap="closeExpense">取消</button><button class="save-expense" bindtap="saveExpense">保存修改</button></view>
+</view></view>
+<view wx:if="{{previewRowKey}}" class="invoice-review-mask originals-mask"><view class="invoice-review-sheet"><view class="review-header">预览原件</view><scroll-view scroll-y class="review-scroll"><block wx:for="{{rowViews}}" wx:for-item="row" wx:key="key"><block wx:if="{{row.key===previewRowKey}}"><button wx:for="{{row.files}}" wx:key="key" data-index="{{item.cardIndex}}" bindtap="previewAttachment">{{item.name}}</button></block></block></scroll-view><button bindtap="closeOriginals">返回</button></view></view>
+<view wx:if="{{association}}" class="invoice-review-mask"><view class="invoice-review-sheet"><view class="review-header">选择要关联的已有费用</view><scroll-view scroll-y class="review-scroll"><button wx:for="{{association.options}}" wx:key="key" data-key="{{item.key}}" bindtap="selectAssociation">{{item.label}}</button></scroll-view><button bindtap="closeAssociation">取消</button></view></view>

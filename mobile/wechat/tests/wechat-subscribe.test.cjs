@@ -40,4 +40,5 @@ test('reimbursement navigation tops up subscriptions before opening, other pages
  assert.deepEqual([...requested],['reimbursement_result']);
  requested=null;page.navigate('/pages/projects/projects');
  assert.equal(requested,null);assert.deepEqual(opened,['/pages/reimbursements/index?approval=1','/pages/reimbursements/index','/pages/projects/projects']);
+ for(const url of ['/pages/reimbursements/batch','/pages/reimbursements/batch?id=resume']){page.navigate(url);assert.equal(requested,null);assert.equal(opened.at(-1),url);}
 });

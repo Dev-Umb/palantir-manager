@@ -46,26 +46,26 @@
       {
         "pagePath": "pages/index/index",
         "text": "工作台",
-        "iconPath": "assets/tabs/home.png",
-        "selectedIconPath": "assets/tabs/home-active.png"
+        "iconPath": "assets/tabs/home@3x.png",
+        "selectedIconPath": "assets/tabs/home-active@3x.png"
       },
       {
         "pagePath": "pages/projects/projects",
         "text": "项目",
-        "iconPath": "assets/tabs/projects.png",
-        "selectedIconPath": "assets/tabs/projects-active.png"
+        "iconPath": "assets/tabs/projects@3x.png",
+        "selectedIconPath": "assets/tabs/projects-active@3x.png"
       },
       {
         "pagePath": "pages/customers/customers",
         "text": "客户",
-        "iconPath": "assets/tabs/customers.png",
-        "selectedIconPath": "assets/tabs/customers-active.png"
+        "iconPath": "assets/tabs/customers@3x.png",
+        "selectedIconPath": "assets/tabs/customers-active@3x.png"
       },
       {
         "pagePath": "pages/mine/mine",
         "text": "我的",
-        "iconPath": "assets/tabs/mine.png",
-        "selectedIconPath": "assets/tabs/mine-active.png"
+        "iconPath": "assets/tabs/mine@3x.png",
+        "selectedIconPath": "assets/tabs/mine-active@3x.png"
       }
     ]
   }

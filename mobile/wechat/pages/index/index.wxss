@@ -1,5 +1,27 @@
-.procurement-entry{padding:28rpx;margin-bottom:24rpx}.procurement-entry .name{color:#2464aa;display:flex;align-items:center;justify-content:space-between}.procurement-entry text{display:block;margin-left:20rpx}
+.home-screen{padding:28rpx 28rpx 48rpx;background:#f4f6f9}
+.home-screen .home-card,.home-banner{box-sizing:border-box;width:100%;margin:0 0 24rpx;border-radius:30rpx}
+.home-card{background:#fff;border:1rpx solid #edf0f4}
+.home-banner,.home-row,.shortcuts,.progress-panels,.finance-stats{display:flex;flex-direction:row;align-items:center}
+.home-banner{padding:26rpx 28rpx;min-height:140rpx;border:2rpx solid #cfe0fb;background:#edf4ff;color:#1e4f9a}
+.banner-icon,.tile-icon{display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.banner-icon{width:72rpx;height:72rpx;border-radius:24rpx;background:#2864bd;margin-right:20rpx}
+.banner-icon image{width:34rpx;height:34rpx}
+.banner-copy{flex:1;min-width:0}.banner-title,.card-title{font-size:27rpx;line-height:38rpx;font-weight:600}
+.banner-sub{font-size:22rpx;color:#5374a6;margin-top:4rpx;line-height:32rpx}
+.banner-action,.home-link{font-size:24rpx;font-weight:550;color:#2864bd}.banner-action{flex-shrink:0;margin-left:12rpx}
+.draft-banner{background:#fff7ed;border-color:#fad8b0;color:#9a4e00}.draft-banner .banner-icon{background:#d97706}.draft-banner .banner-action,.draft-banner .banner-sub{color:#b26a00}
+.finance-card{padding:34rpx 32rpx}.home-row{justify-content:space-between}
+.finance-label{font-size:24rpx;color:#6e7b8c}.finance-amount{font-variant-numeric:tabular-nums;font-size:56rpx;font-weight:700;line-height:86rpx;margin:8rpx 0 22rpx;color:#182331}
+.metric-label,.finance-stats text,.ratio,.coverage{font-size:22rpx;color:#6e7b8c;line-height:30rpx}.ratio,.finance-stats .paid{color:#16794f}
+.progress-track{width:100%;height:12rpx;margin-top:8rpx;border-radius:999rpx;background:#eaeff5;overflow:hidden}.progress-fill{height:100%;border-radius:999rpx;background:#2864bd}
+.finance-stats{margin-top:26rpx;padding-top:26rpx;border-top:2rpx solid #f0f3f7}
+.finance-stats>view{flex:1;min-width:0}.finance-stats>view>view{font-variant-numeric:tabular-nums;font-size:28rpx;font-weight:600;line-height:40rpx;margin-top:4rpx}.coverage{margin-top:8rpx}
+.shortcuts{padding:36rpx 16rpx}.shortcut{position:relative;flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;font-size:24rpx;font-weight:550;color:#182331}
+.tile-icon{position:relative;width:94rpx;height:94rpx;border-radius:30rpx;margin:0 0 12rpx}.tile-icon image{width:40rpx;height:40rpx}
+.primary-tile{background:#2864bd}.blue-tile{background:#eef4fc}.green-tile{background:#eaf7f0}.amber-tile{background:#fff5e5}
+.fast-badge{position:absolute;top:-8rpx;right:-8rpx;background:#c9352b;color:#fff;border:2rpx solid #fff;border-radius:999rpx;padding:2rpx 10rpx;font-size:18rpx;line-height:24rpx}
+.expense-progress{padding:28rpx}.progress-panels{margin-top:18rpx;align-items:stretch}.progress-panel{box-sizing:border-box;flex:1;min-width:0;padding:24rpx;border:2rpx solid #e8eef5;border-radius:20rpx;background:#f7f9fc}.progress-panel+.progress-panel{margin-left:14rpx}
+.progress-panel .home-row{color:#5a6778;font-size:22rpx}.draft-count,.pending-count{flex-shrink:0;font-size:20rpx;border-radius:999rpx;padding:2rpx 8rpx}.draft-count{color:#c9352b;background:#fff0ee}.pending-count{color:#2864bd;background:#eef4fc}
+.panel-value{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-top:12rpx;font-size:24rpx;font-weight:550;color:#182331}
 
-.preview-screen .business-actions{display:flex;gap:20rpx;margin-bottom:20rpx}.preview-screen .business-actions button{flex:1;width:0;min-width:0;margin:0;padding:26rpx 4rpx;font-size:28rpx;min-height:88rpx}
-
-.preview-screen .oa-entry{display:flex;align-items:center;justify-content:space-between;width:100%;box-sizing:border-box;margin:0 0 20rpx;padding:26rpx 28rpx;border:1rpx solid #d7e4fa;border-radius:20rpx;background:#edf3fe;color:#245ba4;font-size:30rpx;font-weight:600;line-height:1.5;text-align:left}.oa-entry .oa-entry-action{font-size:25rpx;font-weight:400}
+.banner-sub{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

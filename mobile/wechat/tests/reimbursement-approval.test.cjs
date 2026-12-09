@@ -44,12 +44,12 @@ test('unload or logout discards late inbox response',async()=>{
 
 test('compact detail retains invoice actions without verbose recognition text',()=>{const wxml=fs.readFileSync(path.join(root,'pages/reimbursements/detail.wxml'),'utf8');assert.match(wxml,/record.expenseSummary.groups/);assert.match(wxml,/record.items\[i\].attachments/);assert.match(wxml,/data-i="{{i}}" data-j="{{j}}"/);assert.ok(wxml.indexOf("record.items[i].shortDescription")<wxml.indexOf("record.items[i].attachments"));assert.match(wxml,/bindtap="zip"/);assert.doesNotMatch(wxml,/expense.description|expense.evidence_source.candidate_id|expense.invoice_date/);});
 
-test('home approval entry sits between collection overview and reimbursement actions',()=>{
+test('home approval entry precedes collection overview and reimbursement actions',()=>{
  const wxml=fs.readFileSync(path.join(root,'pages/index/index.wxml'),'utf8');
- const overview=wxml.indexOf('class="overview box"'),entry=wxml.indexOf('class="oa-entry"'),forms=wxml.indexOf('reimbursement-actions');
- assert.ok(overview>=0 && overview<entry && entry<forms);
- assert.match(wxml,/<button wx:if="{{canApprove}}" class="oa-entry" bindtap="approvals">/);
- for(const action of ['createReimbursement','batchReimbursement','create','projects'])assert.ok(wxml.includes('bindtap="'+action+'"'));
+ const overview=wxml.indexOf('class="home-card finance-card"'),entry=wxml.indexOf('class="home-banner approval-banner"'),forms=wxml.indexOf('class="home-card shortcuts"');
+ assert.ok(entry>=0 && entry<overview && overview<forms);
+ assert.match(wxml,/<view wx:if="{{canApprove}}" class="home-banner approval-banner" role="button" bindtap="approvals">/);
+ for(const action of ['reimbursements','batchReimbursement','create','projects'])assert.ok(wxml.includes('bindtap="'+action+'"'));
 });
 test('approval cards foreground applicant and amount while preserving ordinary cards and detail navigation',()=>{
  const wxml=fs.readFileSync(path.join(root,'pages/reimbursements/index.wxml'),'utf8');
@@ -70,4 +70,18 @@ test('initiator can cancel confirmation or withdraw and edit the returned versio
  h.wx.showModal=o=>o.success({confirm:true});
  h.api.request=async(url,method)=>{assert.equal(url,'/reimbursements/versions/7/withdraw');assert.equal(method,'POST');return {record:{...h.record,status:'withdrawn',can_withdraw:false,can_decide:false,can_resubmit:true}};};
  await h.p.withdraw();assert.equal(h.p.data.record.state,'已撤回');assert.equal(h.p.data.record.can_resubmit,true);assert.equal(h.p.data.canApprove,false);
+});
+
+test('an actionable admin version opened from personal records keeps files and has no decision controls',async()=>{
+ const h=setup();h.p.onLoad({id:7});await h.p.refresh();
+ assert.equal(h.p.data.record.id,7);assert.equal(h.p.data.canApprove,false);
+ await h.p.decide(event('approve'));assert.equal(h.calls.filter(c=>c.method==='POST').length,0);
+});
+
+test('timebook role hides personal reimbursement links and does not request the workspace',async()=>{
+ const h=setup('index/index');
+ h.role([{name:'timebook_operator'}]);await h.p.refresh();
+ assert.equal(h.p.data.canViewReimbursements,false);
+ assert.equal(h.calls.filter(call=>call.url==='/reimbursements/workspace').length,0);
+ h.role([]);await h.p.refresh();assert.equal(h.p.data.canViewReimbursements,true);
 });
