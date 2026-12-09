@@ -224,6 +224,29 @@ class ReimbursementEvidenceTest extends TestCase
 
     }
 
+    public function test_batch_deepseek_vision_sends_the_original_image_and_category_schema_to_aimon_chat(): void
+    {
+        $disk = Storage::fake('local');
+        $bytes = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKAAAAABJRU5ErkJggg==');
+        $disk->put('receipt.png', $bytes);
+        $this->mock(InvoiceMemoryWorkspace::class)->shouldReceive('run')->once()->andReturnUsing(fn ($callback) => $callback($disk->path('')));
+        config(['ai.providers.aimon-deepseek.url' => 'https://local.test/v1', 'ai.providers.aimon-deepseek.key' => 'test', 'reimbursements.batch_vision_model' => 'deepseek-flash']);
+        Http::preventStrayRequests();
+        Http::fake(['local.test/v1/chat/completions' => Http::response(['model' => 'deepseek-flash', 'choices' => [['finish_reason' => 'stop', 'message' => [
+            'role' => 'assistant', 'content' => json_encode(['items' => [$this->candidate(['category' => '通信话费'])], 'page_issues' => []]),
+        ]]]])]);
+
+        $attachment = new StoredAttachment(['disk' => 'local', 'object_key' => 'receipt.png', 'mime_type' => 'image/png', 'size' => strlen($bytes), 'sha256' => hash('sha256', $bytes)]);
+        $result = app(ReimbursementEvidenceRecognition::class)->recognize($attachment, batch: true);
+
+        $this->assertSame('通信话费', $result['items'][0]['category']);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request['model'] === 'deepseek-flash'
+            && str_contains($request['messages'][0]['content'], '"category":')
+            && str_contains($request['messages'][0]['content'], '"voucher_label":')
+            && collect($request['messages'][1]['content'])->contains(fn ($part) => ($part['image_url']['url'] ?? null) === 'data:image/png;base64,'.base64_encode($bytes)));
+    }
+
     public function test_group_uses_one_model_request_for_independent_pdfs_and_restores_local_page_numbers(): void
     {
         Storage::fake('local');
@@ -238,6 +261,13 @@ class ReimbursementEvidenceTest extends TestCase
         Process::fake(function (PendingProcess $process) {
             if ($process->command[0] === 'pdfinfo') {
                 return Process::result(output: basename($process->command[1]) === 'multi' ? 'Pages: 2' : 'Pages: 1');
+            }
+            if ($process->command[0] === 'pdftotext') {
+                $text = str_ends_with($process->command[count($process->command) - 2], '/second')
+                    ? '票据号码：0000012345 开票日期：20261108'
+                    : '发票号码：12345678 开票日期：2026年11月7日';
+
+                return Process::result(output: $text);
             }
             file_put_contents(end($process->command).'.jpg', 'test');
 
@@ -254,8 +284,14 @@ class ReimbursementEvidenceTest extends TestCase
         $this->assertSame('20.00', $results['second']['items'][0]['amount']);
         $this->assertSame('1-1', $results['second']['items'][0]['id']);
         $this->assertSame(1, $results['second']['items'][0]['page']);
-        $this->assertSame([['page' => 1, 'message' => '请核对']], $results['second']['issues']);
-        ReimbursementEvidenceAgent::assertPrompted(fn ($prompt) => count($prompt->attachments) === 2);
+        $this->assertSame([
+            ['page' => 1, 'message' => '请核对'],
+            ['page' => 1, 'message' => '票号或开票日期与原件文本不一致，请对照原件核对。'],
+        ], $results['second']['issues']);
+        $this->assertSame('attention', $results['second']['status']);
+        ReimbursementEvidenceAgent::assertPrompted(fn ($prompt) => count($prompt->attachments) === 2
+            && $prompt->contains('"1":{"number":"12345678","date":"2026-11-07"}')
+            && $prompt->contains('"2":{"number":"0000012345","date":"2026-11-08"}'));
     }
 
     public function test_tiered_text_paths_preserve_identity_and_fall_back_on_mismatch(): void
@@ -266,7 +302,7 @@ class ReimbursementEvidenceTest extends TestCase
         $this->assertSame('15.00', $reader->local($source, $recognizer)['items'][0]['amount']);
         $this->assertNull($reader->local(str_replace('成品油', '住宿服务', $source), $recognizer));
         $this->assertNull($reader->local($source.' 作废', $recognizer));
-        foreach (['*汽油*95号' => '加油费', '*生产生活服务*通行费' => '高速费', '*印刷品*名片' => '办公采购', '*交通运输服务*客运服务' => '差旅交通'] as $item => $type) {
+        foreach (['*乙醇汽油*95号' => '加油费', '*成品油*车用柴油' => '加油费', '*汽油*95号' => '加油费', '*生产生活服务*通行费' => '高速费', '*印刷品*名片' => '办公采购', '*交通运输服务*客运服务' => '差旅交通'] as $item => $type) {
             $this->assertSame($type, $reader->local(str_replace('*成品油*汽油', $item, $source), $recognizer)['items'][0]['type']);
         }
         $this->assertNull($reader->local(str_replace('*成品油*汽油', '*其他电池*电瓶', $source), $recognizer));
@@ -275,12 +311,49 @@ class ReimbursementEvidenceTest extends TestCase
         $this->assertNull($reader->local($rail.' 退票', $recognizer));
         $this->assertNull($reader->local($source.$source, $recognizer));
         config(['ai.providers.aimon.key' => 'test', 'ai.providers.aimon.url' => 'https://local.test/v1']);
-        $valid = ['items' => [$this->candidate(['number' => '12345678', 'amount' => '15.00'])], 'page_issues' => []];
+        $valid = ['items' => [$this->candidate(['number' => '12345678', 'amount' => '15.00', 'date' => '2026-12-09'])], 'page_issues' => []];
         $mismatch = ['items' => [$this->candidate(['number' => '12345678', 'amount' => '14.00'])], 'page_issues' => []];
-        Http::fake(['local.test/*' => Http::response(['choices' => [['finish_reason' => 'stop', 'message' => ['content' => json_encode(['results' => ['a' => $valid, 'b' => $mismatch]])]]]])]);
-        $result = $reader->extract(['a' => [$source], 'b' => [$source], 'c' => [$source]], $recognizer);
-        $this->assertSame(['a'], array_keys($result));
+        $toll = '车辆通行费票据（电子） 票据号码：0000012345 开票日期：20261209 客车车辆通行费 15.00 元';
+        $matched = ['items' => [$this->candidate(['number' => '0000012345', 'amount' => '15.00', 'date' => '2026-12-09'])], 'page_issues' => []];
+        $paymentDateOnly = $matched;
+        $paymentDateOnly['items'][0]['kind'] = 'receipt';
+        Http::fake(['local.test/*' => Http::response(['choices' => [['finish_reason' => 'stop', 'message' => ['content' => json_encode(['results' => ['a' => $valid, 'b' => $mismatch, 'toll' => $matched, 'payment' => $paymentDateOnly]])]]]])]);
+        $result = $reader->extract(['a' => [$source], 'b' => [$source], 'c' => [$source], 'toll' => [$toll], 'payment' => [$toll]], $recognizer);
+        $this->assertSame(['a', 'toll'], array_keys($result));
         $this->assertSame('text', $result['a']['tier']);
+    }
+
+    public function test_waybill_expenses_exclude_declared_value_and_keep_noninvoice_labels_and_dates(): void
+    {
+        config(['ai.providers.aimon.key' => 'test', 'ai.providers.aimon.url' => 'http://local.test/v1']);
+        $text = '快递发货单 运费 18.00 元 保价金额：￥500 元 代收货款 200.00 元';
+        $documents = ['freight' => [$text], 'declared' => [$text], 'collected' => [$text], 'equal' => ['快递运单 运费 500.00 元 保价金额 500 元'],
+            'payment' => ['微信支付 支付成功 18.00 元 2026-11-07'], 'receipt' => ['纸质收据 实收 35.00 元']];
+        $results = [];
+        foreach (['freight' => '18.00', 'declared' => '500.00', 'collected' => '200.00', 'equal' => '500.00', 'payment' => '18.00', 'receipt' => '35.00'] as $key => $amount) {
+            $results[$key] = ['items' => [$this->candidate(['kind' => $key === 'payment' ? 'payment' : 'receipt',
+                'description' => $key, 'category' => $key === 'receipt' ? '其他费用' : '邮寄物流费',
+                'voucher_label' => match ($key) {
+                    'payment' => '微信支付', 'receipt' => '纸质收据', default => '快递发货单'
+                },
+                'status' => 'paid', 'number' => null, 'amount' => $amount])], 'page_issues' => []];
+        }
+        Http::fake(['local.test/*' => Http::response(['choices' => [['finish_reason' => 'stop', 'message' => ['content' => json_encode(['results' => $results])]]]])]);
+        $accepted = app(BatchInvoiceTextRecognition::class)->extract($documents, app(ReimbursementEvidenceRecognition::class));
+        foreach (['declared', 'collected'] as $key) {
+            $this->assertSame('attention', $accepted[$key]['status']);
+            $this->assertNull($accepted[$key]['items'][0]['amount']);
+            $this->assertNotEmpty($accepted[$key]['issues']);
+        }
+        $this->assertSame('500.00', $accepted['equal']['items'][0]['amount']);
+        $freight = $accepted['freight']['items'][0];
+        $this->assertSame('18.00', $freight['amount']);
+        $this->assertSame('邮寄物流费', $freight['category']);
+        $this->assertSame('快递发货单', $freight['voucher_label']);
+        $this->assertSame('微信支付', $accepted['payment']['items'][0]['voucher_label']);
+        $this->assertSame('2026-11-07', $accepted['payment']['items'][0]['payment_date']);
+        $this->assertNull($accepted['payment']['items'][0]['invoice_date']);
+        $this->assertSame('纸质收据', $accepted['receipt']['items'][0]['voucher_label']);
     }
 
     public function test_individual_batch_recognition_reads_a_confirmed_pdf_above_twenty_mib(): void
@@ -296,29 +369,32 @@ class ReimbursementEvidenceTest extends TestCase
             if ($process->command[0] === 'pdfinfo') {
                 return Process::result(output: 'Pages: 1');
             }
+            if ($process->command[0] === 'pdftotext') {
+                return Process::result(output: '发票号码：99999999 发票号码：88888888');
+            }
             file_put_contents(end($process->command).'.jpg', 'test');
 
             return Process::result();
         });
         ReimbursementEvidenceAgent::fake([json_encode(['items' => [$this->candidate()], 'page_issues' => []])])->preventStrayPrompts();
-        $result = app(ReimbursementEvidenceRecognition::class)->recognize($attachment, skipNonEvidence: true);
+        $result = app(ReimbursementEvidenceRecognition::class)->recognize($attachment, batch: true);
         $this->assertSame('completed', $result['status']);
         $this->assertSame('101.00', $result['items'][0]['amount']);
     }
 
-    public function test_batch_image_uses_skip_instructions_and_finishes_without_candidates(): void
+    public function test_batch_image_without_candidates_retains_page_for_manual_review(): void
     {
         Storage::fake('local');
         $bytes = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKAAAAABJRU5ErkJggg==');
         Storage::disk('local')->put('image.png', $bytes);
         $this->mock(InvoiceMemoryWorkspace::class)->shouldReceive('run')->once()->andReturnUsing(fn ($callback) => $callback(Storage::disk('local')->path('')));
         ReimbursementEvidenceAgent::fake([json_encode(['items' => [], 'page_issues' => [], 'skipped_pages' => [1]])])->preventStrayPrompts();
-        $result = app(ReimbursementEvidenceRecognition::class)->recognize(new StoredAttachment(['disk' => 'local', 'object_key' => 'image.png', 'mime_type' => 'image/png', 'size' => strlen($bytes), 'sha256' => hash('sha256', $bytes)]), skipNonEvidence: true);
-        $this->assertSame('completed', $result['status']);
+        $result = app(ReimbursementEvidenceRecognition::class)->recognize(new StoredAttachment(['disk' => 'local', 'object_key' => 'image.png', 'mime_type' => 'image/png', 'size' => strlen($bytes), 'sha256' => hash('sha256', $bytes)]), batch: true);
+        $this->assertSame('attention', $result['status']);
         $this->assertSame([], $result['items']);
-        $this->assertSame([], $result['issues']);
+        $this->assertSame(1, $result['issues'][0]['page']);
         $this->assertSame([1], $result['done_pages']);
-        ReimbursementEvidenceAgent::assertPrompted(fn ($prompt) => $prompt->agent->skipNonEvidence && str_contains($prompt->agent->instructions(), 'skipped_pages'));
+        ReimbursementEvidenceAgent::assertPrompted(fn ($prompt) => ! $prompt->agent->skipNonEvidence);
         $this->assertStringNotContainsString('skipped_pages', (new ReimbursementEvidenceAgent)->instructions());
     }
 
@@ -356,7 +432,7 @@ class ReimbursementEvidenceTest extends TestCase
         }
         $workspace = new class extends InvoiceMemoryWorkspace
         {
-            public function run(callable $callback): mixed
+            public function run(callable $callback, int $bytes = 0): mixed
             {
                 $dir = sys_get_temp_dir().'/evidence-test-'.Str::uuid();
                 mkdir($dir, 0700);

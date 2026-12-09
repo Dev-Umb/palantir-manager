@@ -1,5 +1,10 @@
 <?php
 
+$aimonConnection = [
+    'key' => env('AIMON_API_KEY'),
+    'url' => env('AIMON_BASE_URL', 'https://aimon.umb.ink/v1'),
+];
+
 return [
 
     /*
@@ -55,8 +60,7 @@ return [
     'providers' => [
         'aimon' => [
             'driver' => 'openai',
-            'key' => env('AIMON_API_KEY'),
-            'url' => env('AIMON_BASE_URL', 'https://aimon.umb.ink/v1'),
+            ...$aimonConnection,
             'store' => false,
             'models' => [
                 'text' => [
@@ -65,6 +69,11 @@ return [
                     'smartest' => env('AIMON_MODEL', 'gpt-6-astra'),
                 ],
             ],
+        ],
+
+        'aimon-deepseek' => [
+            'driver' => 'deepseek',
+            ...$aimonConnection,
         ],
 
         'ark' => [
