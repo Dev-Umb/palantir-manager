@@ -10,11 +10,13 @@ use App\Models\ReimbursementUpload;
 use App\Models\Role;
 use App\Models\StoredAttachment;
 use App\Models\User;
+use App\Support\BatchInvoiceTextRecognition;
 use App\Support\InvoiceMemoryWorkspace;
 use App\Support\ReimbursementEvidenceRecognition;
 use App\Support\ReimbursementEvidenceSources;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Process\PendingProcess;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -254,6 +256,24 @@ class ReimbursementEvidenceTest extends TestCase
         $this->assertSame(1, $results['second']['items'][0]['page']);
         $this->assertSame([['page' => 1, 'message' => '请核对']], $results['second']['issues']);
         ReimbursementEvidenceAgent::assertPrompted(fn ($prompt) => count($prompt->attachments) === 2);
+    }
+
+    public function test_tiered_text_paths_preserve_identity_and_fall_back_on_mismatch(): void
+    {
+        $reader = app(BatchInvoiceTextRecognition::class);
+        $recognizer = app(ReimbursementEvidenceRecognition::class);
+        $source = "电子发票 发票号码：12345678\n开票日期：2026-12-09\n名称：甲公司       名称：乙公司\n*成品油*汽油\n价税合计（小写）￥15.00";
+        $this->assertSame('15.00', $reader->local($source, $recognizer)['items'][0]['amount']);
+        $this->assertNull($reader->local(str_replace('成品油', '住宿服务', $source), $recognizer));
+        $this->assertNull($reader->local($source.' 作废', $recognizer));
+        $this->assertNull($reader->local($source.$source, $recognizer));
+        config(['ai.providers.aimon.key' => 'test', 'ai.providers.aimon.url' => 'https://local.test/v1']);
+        $valid = ['items' => [$this->candidate(['number' => '12345678', 'amount' => '15.00'])], 'page_issues' => []];
+        $mismatch = ['items' => [$this->candidate(['number' => '12345678', 'amount' => '14.00'])], 'page_issues' => []];
+        Http::fake(['local.test/*' => Http::response(['choices' => [['finish_reason' => 'stop', 'message' => ['content' => json_encode(['results' => ['a' => $valid, 'b' => $mismatch]])]]]])]);
+        $result = $reader->extract(['a' => [$source], 'b' => [$source], 'c' => [$source]], $recognizer);
+        $this->assertSame(['a'], array_keys($result));
+        $this->assertSame('text', $result['a']['tier']);
     }
 
     public function test_individual_batch_recognition_reads_a_confirmed_pdf_above_twenty_mib(): void

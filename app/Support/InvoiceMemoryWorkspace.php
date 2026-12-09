@@ -25,15 +25,20 @@ class InvoiceMemoryWorkspace
             throw new RuntimeException('invoice_memory_capacity');
         }
         $lock = null;
-        for ($i = 0; $i < 2; $i++) {
-            $candidate = fopen($root.'/.slot-'.$i, 'c');
-            if ($candidate && flock($candidate, LOCK_EX | LOCK_NB)) {
-                $lock = $candidate;
-                break;
-            }if ($candidate) {
-                fclose($candidate);
+        $deadline = hrtime(true) + 15_000_000_000;
+        do {
+            for ($i = 0; $i < 2; $i++) {
+                $candidate = fopen($root.'/.slot-'.$i, 'c');
+                if ($candidate && flock($candidate, LOCK_EX | LOCK_NB)) {
+                    $lock = $candidate;
+                    break 2;
+                }
+                if ($candidate) {
+                    fclose($candidate);
+                }
             }
-        }
+            usleep(100_000);
+        } while (hrtime(true) < $deadline);
         if (! $lock) {
             throw new RuntimeException('invoice_memory_busy');
         }

@@ -30,29 +30,42 @@ class ReimbursementBatchService
 
     public function reserve(ReimbursementBatch $batch, array $data): ReimbursementBatchFile
     {
-        return DB::transaction(function () use ($batch, $data) {
+        return $this->reserveMany($batch, [$data])[0];
+    }
+
+    /** @return list<ReimbursementBatchFile> */
+    public function reserveMany(ReimbursementBatch $batch, array $files): array
+    {
+        return DB::transaction(function () use ($batch, $files) {
             $batch = ReimbursementBatch::lockForUpdate()->findOrFail($batch->id);
             abort_unless($batch->status === 'uploading', 409, '批次已开始处理。');
-            $existing = ReimbursementBatchFile::find($data['id']);
-            if ($existing) {
-                abort_unless($existing->batch_id === $batch->id && $existing->name === $data['name'] && $existing->size === $data['size'] && $existing->mime === $data['mime'], 409);
-
-                return $existing;
+            $existing = $this->files($batch)->get()->keyBy('id');
+            $new = collect($files)->reject(fn ($data) => $existing->has($data['id']));
+            abort_if($existing->count() + $new->count() > 300 || $existing->sum('size') + $new->sum('size') > 1073741824, 422, '每批最多 300 份、累计 1 GB。');
+            abort_if($new->isNotEmpty() && ReimbursementBatchFile::whereKey($new->pluck('id'))->exists(), 409);
+            $reserved = [];
+            foreach ($files as $data) {
+                $file = $existing->get($data['id']);
+                if ($file) {
+                    abort_unless($file->name === $data['name'] && $file->size === $data['size'] && $file->mime === $data['mime'], 409);
+                } else {
+                    $file = ReimbursementBatchFile::create([...$data, 'batch_id' => $batch->id, 'disk' => config('services.business_files.disk', 'contract_tos'), 'object_key' => 'invoice-batches/'.$batch->id.'/'.$data['id']]);
+                }
+                $reserved[] = $file;
             }
-            abort_if($this->files($batch)->count() >= 300 || $this->files($batch)->sum('size') + $data['size'] > 1073741824, 422, '每批最多 300 份、累计 1 GB。');
 
-            return ReimbursementBatchFile::create([...$data, 'batch_id' => $batch->id, 'disk' => config('services.business_files.disk', 'contract_tos'), 'object_key' => 'invoice-batches/'.$batch->id.'/'.$data['id']]);
+            return $reserved;
         });
     }
 
     public function confirm(ReimbursementBatchFile $file): void
     {
         DB::transaction(function () use ($file): void {
-            $batch = ReimbursementBatch::lockForUpdate()->findOrFail($file->batch_id);
             $file = ReimbursementBatchFile::lockForUpdate()->findOrFail($file->id);
             if ($file->status !== 'uploading') {
                 return;
             }
+            $batch = ReimbursementBatch::findOrFail($file->batch_id);
             abort_unless($batch->status === 'uploading', 409);
             $disk = Storage::disk($file->disk);
             $staging = $file->object_key.'.upload';
@@ -91,14 +104,10 @@ class ReimbursementBatchService
                 ->where('appid', config('wechat.appid'))->whereNotNull('openid_encrypted')->value('version') : null;
             $batch->forceFill(['status' => 'processing', 'draft_notice_status' => $binding ? 'waiting' : null, 'draft_notice_binding' => $binding])->save();
             $this->files($batch)->whereIn('id', $files->pluck('id'))->update(['status' => 'queued']);
-            [$smallPdfs, $individual] = $files->partition(fn ($file) => $file->mime === 'application/pdf' && $file->size <= 2 * 1024 * 1024);
+            [$pdfs, $individual] = $files->partition(fn ($file) => $file->mime === 'application/pdf');
             $jobs = [];
-            foreach ($smallPdfs->chunk(5) as $group) {
-                if ($group->count() > 1) {
-                    $jobs[] = new ProcessReimbursementInvoiceGroup($batch->id, $group->pluck('id')->all());
-                } else {
-                    $individual->push($group->first());
-                }
+            foreach ($pdfs->chunk(12) as $group) {
+                $jobs[] = new ProcessReimbursementInvoiceGroup($batch->id, $group->pluck('id')->all(), textFirst: true);
             }
             foreach ($individual as $file) {
                 $jobs[] = new ProcessReimbursementInvoice($file->id);
@@ -127,18 +136,21 @@ class ReimbursementBatchService
 
     public function finish(ReimbursementBatch $batch): void
     {
+        if ($this->files($batch)->whereIn('status', ['queued', 'processing'])->exists()) {
+            return;
+        }
         DB::transaction(function () use ($batch): void {
             User::whereKey($batch->user_id)->lockForUpdate()->firstOrFail();
             $batch = ReimbursementBatch::lockForUpdate()->findOrFail($batch->id);
             if ($batch->status === 'uploading' || $this->files($batch)->whereIn('status', ['queued', 'processing'])->exists()) {
                 return;
             }
-            $pending = $this->files($batch)->availableForDraft()->where(function ($query) {
-                $query->where('status', 'recognized')->orWhere(fn ($q) => $q->where('status', 'failed')->where('mime', 'application/pdf')->whereNotNull('upload_id'));
-            })->orderBy('id')->get()->reject(fn ($file) => $file->mime !== 'application/pdf' && ($file->result['sources'] ?? null) === [] && ($file->result['recognition']['status'] ?? null) === 'completed' && ! $file->issues);
+            $pending = $this->files($batch)->availableForDraft()->whereIn('status', ['recognized', 'failed'])
+                ->orderBy('created_at')->orderBy('id')->get();
             foreach ($pending as $file) {
-                if ($file->mime === 'application/pdf' && ($file->status === 'failed' || (($file->result['sources'] ?? null) === [] && ! $file->issues))) {
-                    $message = '原件已保留，请对照 PDF 手工补录费用。';
+                if ($file->status === 'failed' || (($file->result['sources'] ?? null) === [] && ! $file->issues)) {
+                    $reason = $file->error ?: '未识别出可填写的费用。';
+                    $message = $reason.' 原件已保留，请对照原件手工补录。';
                     $file->update(['reviewed' => false, 'issues' => [$message], 'result' => [...($file->result ?? []), 'type' => '其他', 'sources' => []]]);
                     ReimbursementUpload::whereKey($file->upload_id)->update(['evidence_status' => 'attention', 'evidence_result' => ['items' => [], 'issues' => [['page' => 1, 'message' => $message]]]]);
                 }
@@ -146,13 +158,15 @@ class ReimbursementBatchService
             $newTypes = $pending->filter(fn ($file) => array_key_exists('sources', $file->result))->map(fn ($file) => $file->result['type'] ?? '其他')->unique();
             $combinedType = $newTypes->count() === 1 ? $newTypes->first() : '其他';
             foreach ($pending->groupBy(fn ($file) => array_key_exists('sources', $file->result) ? $combinedType : ($file->result['type'] ?? '其他')) as $type => $group) {
-                foreach ($group->chunkWhile(fn ($file, $key, $chunk) => $chunk->sum(fn ($f) => max(1, count($f->result['sources'] ?? [1]))) + max(1, count($file->result['sources'] ?? [1])) <= 50 && $chunk->sum('size') + $file->size <= 200 * 1024 * 1024) as $chunk) {
-                    $draft = ReimbursementDraft::create(['user_id' => $batch->user_id, 'id' => (string) Str::uuid(), 'batch_id' => $batch->id, 'revision' => 1, 'payload' => ['title' => $type.'报销', 'type' => $type, 'note' => '', 'cc' => [], 'items' => $chunk->flatMap(function ($file) {
+                $chunks = $group->chunkWhile(fn ($file, $key, $chunk) => $chunk->sum(fn ($f) => max(1, count($f->result['sources'] ?? [1]))) + max(1, count($file->result['sources'] ?? [1])) <= 50 && $chunk->sum('size') + $file->size <= 200 * 1024 * 1024);
+                foreach ($chunks->values() as $index => $chunk) {
+                    $title = $type.'报销'.($chunks->count() > 1 ? sprintf('（第 %d/%d 份）', $index + 1, $chunks->count()) : '');
+                    $draft = ReimbursementDraft::create(['user_id' => $batch->user_id, 'id' => (string) Str::uuid(), 'batch_id' => $batch->id, 'revision' => 1, 'payload' => ['title' => $title, 'type' => $type, 'note' => '', 'cc' => [], 'items' => $chunk->flatMap(function ($file) {
                         if (! array_key_exists('sources', $file->result)) {
                             return [['description' => $file->result['description'] ?? '', 'amount' => $file->result['amount'] ?? '', 'invoice_date' => $file->result['invoice_date'] ?? null, 'attachments' => [$file->upload_id]]];
                         }
                         if (! $file->result['sources']) {
-                            return [['description' => $file->name.'：请手工补录费用', 'amount' => '', 'invoice_date' => null, 'attachments' => [$file->upload_id]]];
+                            return [['description' => '', 'amount' => '', 'invoice_date' => null, 'attachments' => [$file->upload_id]]];
                         }
 
                         return array_map(fn ($source) => ['description' => mb_substr($source['description']."\n来源：".$file->name.'，第 '.$source['page'].' 页 '.($source['region'] ?? ''), 0, 500), 'amount' => $source['amount'] ?? '', 'invoice_date' => $source['invoice_date'] ?? null, 'attachments' => [$file->upload_id], 'evidence_source' => ['upload_id' => $file->upload_id, 'candidate_id' => $source['id']]], $file->result['sources']);
@@ -182,7 +196,7 @@ class ReimbursementBatchService
             'processed' => $files->whereIn('status', ['recognized', 'failed'])->count(),
             'draft_count' => ReimbursementDraft::where('batch_id', $batch->id)->whereJsonLength('payload->items', '>', 0)->count(),
             'draft_notice_requested' => $batch->draft_notice_status !== null,
-            'failed_names' => $files->where('status', 'failed')->where('mime', '!=', 'application/pdf')->pluck('name')->values()->all(),
+            'failed_names' => $files->where('status', 'failed')->whereNull('draft_id')->pluck('name')->values()->all(),
             'manual_names' => $files->where('status', 'failed')->whereNotNull('draft_id')->pluck('name')->values()->all(),
             'files' => $details ? $files->map(fn ($file) => $file->only(['id', 'name', 'size', 'mime', 'status']))->all() : [],
         ];
