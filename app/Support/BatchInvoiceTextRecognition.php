@@ -44,6 +44,9 @@ class BatchInvoiceTextRecognition
         if (preg_match('/红字|作废|负数|退款|外币|美元|USD|EUR|港币|HKD/iu', $text)) {
             return null;
         }
+        if (preg_match('/^\h*(?:河北省收费公路车辆通行费票据|江苏省车辆通行费专用票据)[（(]电子[)）]\h*$/mu', $text)) {
+            return $this->localTollReceipt($text, $recognizer);
+        }
         if (preg_match('/电子发票[（(]铁路电子客票[)）]/u', $text)) {
             if (preg_match('/退票|改签|手续费/u', $text)
                 || preg_match_all('/票价\s*[:：]\s*[¥￥]\s*([0-9]{1,7}\.[0-9]{2})(?![0-9])/u', $text, $fares) !== 1
@@ -63,8 +66,10 @@ class BatchInvoiceTextRecognition
         }
         preg_match_all('/[*＊]([^*＊\r\n]{1,24})[*＊]([^\s*＊]{1,40})/u', $text, $lines, PREG_SET_ORDER);
         $types = [];
-        foreach ($lines as [, $category, $item]) {
+        $lodgingNights = null;
+        foreach ($lines as [$label, $category, $item]) {
             $type = match (true) {
+                in_array($category, ['生产生活服务', '生活服务', '住宿服务'], true) && in_array($item, ['住宿', '住宿费', '住宿服务', '房费', '客房费'], true) => '住宿费',
                 in_array($category, ['汽油', '车用汽油', '乙醇汽油', '柴油', '车用柴油', '车用天然气', '充电服务'], true) || (str_contains($category, '成品油') && preg_match('/汽油|柴油/u', $item)) => '加油费',
                 str_contains($category, '电信服务') => '话费',
                 preg_match('/生产生活服务|经营租赁|交通运输/u', $category) && preg_match('/通行费|高速公路/u', $item) => '高速费',
@@ -75,6 +80,19 @@ class BatchInvoiceTextRecognition
             if (! $type) {
                 return null;
             }
+            if ($type === '住宿费') {
+                // Additional stay details and multiple charge lines need the existing full-document reader.
+                if (count($lines) !== 1 || preg_match('/入住|离店|退房|住客|住店|多间|多房|多人|[\d一二两三四五六七八九十]\h*(?:天|晚|夜|间|人)|\d{1,2}[月.\/-]\d{1,2}日?\h*(?:至|到|[-~～—])\h*(?:\d{4}[年.\/-])?\d{1,2}[月.\/-]\d{1,2}/u', $text)) {
+                    return null;
+                }
+                $columns = trim(explode("\n", explode($label, $text, 2)[1], 2)[0]);
+                $lodging = $this->lodgingDetail($columns);
+                if ($lodging === null) {
+                    return null;
+                }
+                [$lodgingNights, $basis] = $lodging;
+                $item .= $basis;
+            }
             $types[$type] = $item;
         }
         if (count($types) !== 1) {
@@ -82,16 +100,47 @@ class BatchInvoiceTextRecognition
         }
         $cents = $fields['total_cents'];
 
-        return $this->invoice($recognizer, array_key_first($types), reset($types), sprintf('%d.%02d', intdiv($cents, 100), $cents % 100), $fields['invoice_number'], $fields['invoice_date']);
+        return $this->invoice($recognizer, array_key_first($types), reset($types), sprintf('%d.%02d', intdiv($cents, 100), $cents % 100), $fields['invoice_number'], $fields['invoice_date'], $lodgingNights);
     }
 
-    private function invoice(ReimbursementEvidenceRecognition $recognizer, string $type, string $description, string $amount, string $number, string $date): array
+    private function localTollReceipt(string $text, ReimbursementEvidenceRecognition $recognizer): ?array
+    {
+        $header = self::invoiceHeader($text);
+        if (! isset($header['date']) || preg_match_all('/金额合计/u', $text) !== 1
+            || ! preg_match('/项目编码[^\n]*项目名称[^\n]*金额\h*[（(]元[)）][^\n]*\R\s*(\d+\h+(?:客车)?车辆通行费(?:[（(]限于政府还贷[)）])?)\h+次\h+1(?:\.0+)?\h+\d+(?:\.\d+)?\h+(\d{1,7}\.\d{2})\s*金额合计\h*[（(]大写[)）][^\n]+?[（(]小写[)）]\h*([0-9]+\.\d{2})\h*$/mu', $text, $line)
+            || $line[2] !== $line[3] || (float) $line[2] <= 0) {
+            return null;
+        }
+
+        return $this->invoice($recognizer, '高速费', '车辆通行费', $line[2], $header['number'], $header['date']);
+    }
+
+    /** @return array{int|null, string}|null */
+    private function lodgingDetail(string $columns): ?array
+    {
+        // Rightmost columns are net amount, tax rate and tax amount. Only read a quantity to their left.
+        $totals = '\d+\.\d{2}\h+(?:\d+(?:\.\d+)?%|免税|不征税)\h+(?:\d+\.\d{2}|\*{1,3})';
+        if (preg_match('/^'.$totals.'$/u', $columns)) {
+            return [1, '（未注明住宿天数、数量及入住离店日期，按约定默认1天）'];
+        }
+        if (! preg_match('/^(?:间\h+)?(天|晚|夜|间夜|间)\h+([1-9]\d{0,3})(?:\.0+)?\h+\d+(?:\.\d+)?\h+'.$totals.'$/u', $columns, $matches)) {
+            return null;
+        }
+        $quantity = (int) $matches[2];
+        if ($matches[1] === '间') {
+            return $quantity === 1 ? [1, '（明细1间，未明确住宿日期，按约定计1天）'] : [null, ''];
+        }
+
+        return $quantity <= 3650 ? [$quantity, ''] : null;
+    }
+
+    private function invoice(ReimbursementEvidenceRecognition $recognizer, string $type, string $description, string $amount, string $number, string $date, ?int $lodgingNights = null): array
     {
         $candidate = ['page' => 1, 'region' => '整页', 'kind' => 'invoice', 'status' => 'issued', 'type' => $type,
             'amount' => $amount, 'category' => match ($type) {
                 '差旅交通' => '交通费', '高速费' => '高速过路费', '话费' => '通信话费', '办公采购' => '办公打印费', default => $type,
             }, 'currency' => 'CNY', 'date' => $date, 'number' => $number,
-            'description' => $description, 'uncertain' => false, 'warnings' => []];
+            'description' => $description, 'lodging_nights' => $lodgingNights, 'uncertain' => false, 'warnings' => []];
 
         return $this->result($recognizer->normalize(['items' => [$candidate], 'page_issues' => []], [1]), 1, 'local');
     }

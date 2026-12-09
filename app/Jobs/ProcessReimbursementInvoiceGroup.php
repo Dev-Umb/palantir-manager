@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Actions\ReimbursementBatchService;
+use App\Exceptions\InvoiceRecognitionBusy;
 use App\Models\ReimbursementBatch;
 use App\Models\ReimbursementBatchFile;
 use App\Models\ReimbursementUpload;
@@ -17,6 +18,8 @@ class ProcessReimbursementInvoiceGroup implements ShouldQueue
 {
     use Queueable;
 
+    public int $capacityDeferrals = 0;
+
     public int $tries = 1;
 
     public int $timeout = 200;
@@ -24,9 +27,10 @@ class ProcessReimbursementInvoiceGroup implements ShouldQueue
     public bool $textFirst = false;
 
     /** @param list<string> $fileIds */
-    public function __construct(public string $batchId, public array $fileIds, bool $textFirst = false)
+    public function __construct(public string $batchId, public array $fileIds, bool $textFirst = false, int $capacityDeferrals = 0)
     {
         $this->textFirst = $textFirst;
+        $this->capacityDeferrals = $capacityDeferrals;
         $this->onConnection('invoice_batches')->onQueue('invoice-batches');
     }
 
@@ -40,11 +44,23 @@ class ProcessReimbursementInvoiceGroup implements ShouldQueue
             $attachments[$file->id] = $stored->get($uploads->get($file->upload_id)?->stored_attachment_id);
         }
         $attachments = array_filter($attachments);
-        $results = $this->textFirst ? $recognizer->recognizeTextGroup($attachments) : $recognizer->recognizeSinglePageGroup($attachments);
+        $busy = null;
+        try {
+            $results = $this->textFirst ? $recognizer->recognizeTextGroup($attachments) : $recognizer->recognizeSinglePageGroup($attachments);
+        } catch (Throwable $error) {
+            $busy = InvoiceRecognitionBusy::fromFailure($error);
+            if (! $busy) {
+                throw $error;
+            }
+            $results = $busy->completed;
+        }
+        $waiting = [];
         $visualGroup = [];
         foreach ($files as $file) {
             if (! isset($results[$file->id]) || count($results[$file->id]['items']) > 50) {
-                if ($this->textFirst && $file->size <= 2 * 1024 * 1024) {
+                if ($busy) {
+                    $waiting[] = $file->id;
+                } elseif ($this->textFirst && $file->size <= 2 * 1024 * 1024) {
                     $visualGroup[] = $file->id;
                 } else {
                     ProcessReimbursementInvoice::dispatch($file->id);
@@ -58,6 +74,10 @@ class ProcessReimbursementInvoiceGroup implements ShouldQueue
                     $service->recordRecognition($locked, $uploads[$file->upload_id], $results[$file->id]);
                 }
             });
+        }
+        if ($waiting) {
+            self::dispatch($this->batchId, $waiting, $this->textFirst, min(4, $this->capacityDeferrals + 1))
+                ->delay(now()->addSeconds($busy->delaySeconds($this->capacityDeferrals)));
         }
         foreach (array_chunk($visualGroup, 5) as $ids) {
             self::dispatch($this->batchId, $ids);

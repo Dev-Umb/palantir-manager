@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Ai\Agents\ReimbursementEvidenceAgent;
+use App\Exceptions\InvoiceRecognitionBusy;
 use App\Models\StoredAttachment;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
@@ -261,6 +262,10 @@ class ReimbursementEvidenceRecognition
         try {
             return $results + $reader->extract($documents, $this);
         } catch (ConnectionException|RequestException|\JsonException $error) {
+            $busy = InvoiceRecognitionBusy::fromFailure($error, $results);
+            if ($busy) {
+                throw $busy;
+            }
             logger()->warning('Invoice text extraction fell back to vision', ['reason' => $error::class, 'files' => count($documents)]);
 
             return $results;

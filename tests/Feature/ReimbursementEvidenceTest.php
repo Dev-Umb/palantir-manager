@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Actions\ReimbursementDraftService;
 use App\Ai\Agents\ReimbursementEvidenceAgent;
+use App\Exceptions\InvoiceRecognitionBusy;
 use App\Jobs\RecognizeReimbursementEvidence;
 use App\Models\Permission;
 use App\Models\ReimbursementUpload;
@@ -41,6 +42,72 @@ class ReimbursementEvidenceTest extends TestCase
     private function candidate(array $overrides = []): array
     {
         return [...['page' => 1, 'region' => '上半页', 'kind' => 'invoice', 'status' => 'issued', 'currency' => 'CNY', 'amount' => '101.00', 'date' => '2026-11-07', 'number' => '12345678', 'description' => '住宿费', 'uncertain' => false, 'warnings' => []], ...$overrides];
+    }
+
+    public function test_local_lodging_recognizes_nights_and_keeps_the_original_invoice_total(): void
+    {
+        $reader = app(BatchInvoiceTextRecognition::class);
+        $recognizer = app(ReimbursementEvidenceRecognition::class);
+        foreach ([
+            ['住宿费   间  1  111.88  111.88  1%  1.12', 1, '100.00', '按约定计1天'],
+            ['住宿服务   111.88  1%  1.12', 1, '100.00', '按约定默认1天'],
+            ['房费  间  天  2  55.94  111.88  1%  1.12', 2, '200.00', '住宿 2 晚'],
+            ['住宿费   间  2  55.94  111.88  1%  1.12', null, null, '住宿晚数待核对'],
+        ] as [$detail, $nights, $amount, $basis]) {
+            $source = "电子发票 发票号码：12345678\n开票日期：2026-10-29\n名称：甲公司       名称：乙酒店\n*生产生活服务*{$detail}\n价税合计（小写）￥113.00";
+            $result = $reader->local($source, $recognizer);
+            $item = $result['items'][0];
+            $this->assertSame('local', $result['tier']);
+            $this->assertSame($nights === null ? 'attention' : 'completed', $result['status']);
+            $this->assertSame('住宿费', $item['category']);
+            $this->assertSame('113.00', $item['original_amount']);
+            $this->assertSame($nights, $item['lodging_nights']);
+            $this->assertSame($amount, $item['amount']);
+            $this->assertStringContainsString($basis, $item['description']);
+        }
+    }
+
+    public function test_text_capacity_response_keeps_local_results_for_the_queue(): void
+    {
+        $this->mock(InvoiceMemoryWorkspace::class)->shouldReceive('run')->twice()->andReturn(
+            ["电子发票 发票号码：12345678\n开票日期：2026-10-29\n名称：甲公司       名称：乙酒店\n*生产生活服务*住宿费   间  1  111.88  111.88  1%  1.12\n价税合计（小写）￥113.00"],
+            ['非标准票面，需由模型提取']
+        );
+        config(['ai.providers.aimon.url' => 'http://invoice.test/v1', 'ai.providers.aimon.key' => 'test']);
+        Http::fake(['invoice.test/*' => Http::response(['error' => ['code' => 'no_available_upstream_account']], 503, ['Retry-After' => '80'])]);
+        try {
+            app(ReimbursementEvidenceRecognition::class)->recognizeTextGroup(['hotel' => new StoredAttachment(['size' => 50]), 'other' => new StoredAttachment(['size' => 50])]);
+            $this->fail('Expected capacity deferral.');
+        } catch (InvoiceRecognitionBusy $busy) {
+            $this->assertSame(['hotel'], array_keys($busy->completed));
+            $this->assertSame('113.00', $busy->completed['hotel']['items'][0]['original_amount']);
+            $this->assertSame(80, $busy->delaySeconds(0));
+        }
+    }
+
+    public function test_local_toll_receipt_uses_issue_date_and_requires_a_matching_single_charge(): void
+    {
+        $reader = app(BatchInvoiceTextRecognition::class);
+        $recognizer = app(ReimbursementEvidenceRecognition::class);
+        $text = "江苏省车辆通行费专用票据（电子）\n票据号码：1234567890 开票日期：2026-11-25\n项目编码 项目名称 单位 数量 标准 金额（元） 备注\n1030159 车辆通行费（限于政府还贷） 次 1 1 111.00\n金额合计（大写）壹佰壹拾壹元整 （小写）111.00\n通行日期：2026-11-22";
+        $result = $reader->local($text, $recognizer);
+        $this->assertSame('local', $result['tier']);
+        $this->assertSame('111.00', $result['items'][0]['amount']);
+        $this->assertSame('2026-11-25', $result['items'][0]['invoice_date']);
+        foreach (['（小写）111.00' => '（小写）110.00', '金额合计' => "02 其他收费 次 1 1 5.00\n金额合计", '通行日期' => '票据号码'] as $before => $after) {
+            $this->assertNull($reader->local(str_replace($before, $after, $text), $recognizer));
+        }
+    }
+
+    public function test_lodging_fast_path_defers_competing_evidence_and_mixed_charges(): void
+    {
+        $source = "电子发票 发票号码：12345678\n开票日期：2026年10月29日\n名称：甲公司       名称：乙酒店\n*生产生活服务*住宿费  间  1  111.88  111.88  1%  1.12\n价税合计（小写）￥113.00";
+        $reader = app(BatchInvoiceTextRecognition::class);
+        $recognizer = app(ReimbursementEvidenceRecognition::class);
+        foreach (['10月20日入住，23日离店', '10/20 — 10/23', '共三晚', '共2间', '*餐饮服务*早餐', '*生产生活服务*住宿费 天 2', '作废'] as $extra) {
+            $this->assertNull($reader->local($source."\n".$extra, $recognizer), $extra);
+        }
+        $this->assertNull($reader->local(str_replace('住宿费  间', '住宿费取消手续费  间', $source), $recognizer));
     }
 
     public function test_lodging_autofill_uses_fixed_daily_allowance_regardless_of_original_amount(): void
