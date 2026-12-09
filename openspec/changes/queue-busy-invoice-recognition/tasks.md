@@ -1,0 +1,2 @@
+- [x] Verify local lodging and capacity handling across group and individual jobs.
+- [ ] Run the 100 original PDFs, merge and deploy, then reconcile only the identified failed originals while preserving human edits.

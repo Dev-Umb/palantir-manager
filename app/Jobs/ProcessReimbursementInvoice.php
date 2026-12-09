@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Actions\ReimbursementBatchService;
+use App\Exceptions\InvoiceRecognitionBusy;
 use App\Models\ReimbursementBatch;
 use App\Models\ReimbursementBatchFile;
 use App\Models\ReimbursementUpload;
@@ -17,14 +18,17 @@ class ProcessReimbursementInvoice implements ShouldQueue
 {
     use Queueable;
 
+    public int $capacityDeferrals = 0;
+
     public int $tries = 3;
 
     public int $timeout = 180;
 
     public array $backoff = [30, 120];
 
-    public function __construct(public string $fileId)
+    public function __construct(public string $fileId, int $capacityDeferrals = 0)
     {
+        $this->capacityDeferrals = $capacityDeferrals;
         $this->onConnection('invoice_batches')->onQueue('invoice-batches');
     }
 
@@ -54,6 +58,15 @@ class ProcessReimbursementInvoice implements ShouldQueue
             $service->recordRecognition($file, $upload, $result);
         } catch (\UnexpectedValueException $e) {
             $file->update(['status' => 'failed', 'error' => $e->getMessage()]);
+        } catch (Throwable $error) {
+            $busy = InvoiceRecognitionBusy::fromFailure($error);
+            if (! $busy) {
+                throw $error;
+            }
+            self::dispatch($file->id, min(4, $this->capacityDeferrals + 1))
+                ->delay(now()->addSeconds($busy->delaySeconds($this->capacityDeferrals)));
+
+            return;
         }
         $service->finish(ReimbursementBatch::findOrFail($file->batch_id));
     }

@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Actions\RecoverReimbursementInvoice;
 use App\Actions\ReimbursementBatchService;
+use App\Exceptions\InvoiceRecognitionBusy;
 use App\Integrations\Wechat\WechatClient;
 use App\Jobs\NotifyReimbursementDraftsReady;
 use App\Jobs\ProcessReimbursementInvoice;
@@ -19,6 +21,7 @@ use App\Models\Role;
 use App\Models\StoredAttachment;
 use App\Models\User;
 use App\Support\ReimbursementEvidenceRecognition;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -26,6 +29,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Laravel\Ai\Exceptions\RateLimitedException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
@@ -559,6 +563,105 @@ class ReimbursementBatchTest extends TestCase
         $this->assertEqualsCanonicalizing($ids, $jobs->flatMap(fn ($job) => $job->fileIds)->all());
         Queue::assertNotPushed(ProcessReimbursementInvoice::class);
         Queue::assertNotPushed(NotifyReimbursementDraftsReady::class);
+    }
+
+    public function test_provider_busy_defers_only_remaining_files_without_switching_modes(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+        $first = $this->recognized($batch);
+        $last = $this->recognized($batch);
+        $first->update(['status' => 'queued']);
+        $last->update(['status' => 'queued']);
+        $result = ['status' => 'completed', 'items' => [['id' => '1-1', 'page' => 1, 'description' => '交通费', 'amount' => '15.00']], 'issues' => []];
+        $recognizer = $this->mock(ReimbursementEvidenceRecognition::class);
+        $response = new \Illuminate\Http\Client\Response(new Response(503, ['Retry-After' => '75'], '{"error":{"code":"no_available_upstream_account"}}'));
+        $busy = InvoiceRecognitionBusy::fromFailure($response->toException(), [$first->id => $result]);
+        $recognizer->shouldReceive('recognizeTextGroup')->once()->andThrow($busy);
+        $recognizer->shouldReceive('recognizeSinglePageGroup')->once()->andThrow($response->toException());
+        $recognizer->shouldReceive('recognizeTextGroup')->once()->andReturn([$last->id => $result]);
+        $service = app(ReimbursementBatchService::class);
+        (new ProcessReimbursementInvoiceGroup($batch->id, [$first->id, $last->id], true))->handle($recognizer, $service);
+        Queue::assertPushed(ProcessReimbursementInvoiceGroup::class, fn ($job) => $job->fileIds === [$last->id] && $job->textFirst && $job->delay->getTimestamp() >= now()->getTimestamp() + 74);
+        (new ProcessReimbursementInvoiceGroup($batch->id, [$last->id]))->handle($recognizer, $service);
+        Queue::assertPushed(ProcessReimbursementInvoiceGroup::class, fn ($job) => $job->fileIds === [$last->id] && ! $job->textFirst);
+        Queue::assertNotPushed(ProcessReimbursementInvoice::class);
+        $this->assertSame('recognized', $first->fresh()->status);
+        $this->assertSame('queued', $last->fresh()->status);
+        $this->assertSame('processing', $batch->fresh()->status);
+        Queue::pushed(ProcessReimbursementInvoiceGroup::class)->first()->handle($recognizer, $service);
+        $this->assertSame('completed', $batch->fresh()->status);
+    }
+
+    public function test_individual_capacity_waits_outlast_normal_retries_and_preserve_page_progress(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+        $file = $this->recognized($batch);
+        $progress = ['done_pages' => [1]];
+        $file->update(['status' => 'processing', 'result' => ['recognition' => $progress]]);
+        $recognizer = $this->mock(ReimbursementEvidenceRecognition::class);
+        $result = ['status' => 'completed', 'items' => [['id' => '1-1', 'description' => '交通费', 'amount' => '15.00', 'page' => 1]], 'issues' => []];
+        $recognizer->shouldReceive('recognize')->withArgs(fn ($stored, $prev, $batch) => $prev === $progress && $batch)->times(5)
+            ->andThrow(RateLimitedException::forProvider('aimon'));
+        $recognizer->shouldReceive('recognize')->once()->andReturn($result);
+        $job = new ProcessReimbursementInvoice($file->id);
+        $service = app(ReimbursementBatchService::class);
+        for ($i = 1; $i <= 5; $i++) {
+            $job->handle($recognizer, $service);
+            $job = Queue::pushed(ProcessReimbursementInvoice::class)->last();
+            $this->assertSame(min($i, 4), $job->capacityDeferrals);
+            $this->assertTrue($job->delay->isFuture());
+            $this->assertSame('processing', $file->fresh()->status);
+        }
+        $job->handle($recognizer, $service);
+        $this->assertSame('completed', $batch->fresh()->status);
+        foreach ([400, 401, 503] as $status) {
+            $response = new \Illuminate\Http\Client\Response(new Response($status));
+            $this->assertNull(InvoiceRecognitionBusy::fromFailure($response->toException()));
+        }
+    }
+
+    public function test_scoped_recovery_fills_only_empty_rows_and_preserves_reviews_and_edits(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+        $files = collect(range(1, 4))->map(function () use ($batch) {
+            $file = $this->recognized($batch, reviewed: false);
+            $file->update(['status' => 'failed', 'sha256' => hash('sha256', $file->id)]);
+
+            return $file;
+        });
+        app(ReimbursementBatchService::class)->finish($batch);
+        $draft = ReimbursementDraft::sole();
+        $payload = $draft->payload;
+        $payload['note'] = '人工修改';
+        foreach ($payload['items'] as &$row) {
+            if ($row['attachments'] === [$files[1]->upload_id]) {
+                $row['amount'] = '88.00';
+            }
+        }
+        unset($row);
+        $draft->update(['payload' => $payload, 'revision' => 3]);
+        ReimbursementUpload::whereKey($files[2]->upload_id)->update(['evidence_status' => 'reviewed']);
+        $result = ['status' => 'completed', 'items' => [['id' => '1-1', 'description' => '住宿费', 'amount' => '100.00', 'page' => 1, 'category' => '住宿费']], 'issues' => []];
+        $action = app(RecoverReimbursementInvoice::class);
+        $this->assertSame('protected', $action->apply($batch, $files[3]->id, str_repeat('0', 64), $result));
+        foreach (['filled', 'kept_edit', 'protected'] as $i => $outcome) {
+            $file = $files[$i];
+            $this->assertSame($outcome, $action->apply($batch, $file->id, $file->sha256, $result));
+            $this->assertSame('protected', $action->apply($batch, $file->id, $file->sha256, $result));
+        }
+        $after = $draft->fresh();
+        $this->assertSame(4, $after->revision);
+        $this->assertSame('人工修改', $after->payload['note']);
+        foreach ($payload['items'] as $i => $old) {
+            $new = $after->payload['items'][$i];
+            if ($old['attachments'] === [$files[0]->upload_id]) {
+                $this->assertSame('100.00', $new['amount']);
+                $this->assertSame($old['attachments'], $new['attachments']);
+            } else {
+                $this->assertSame($old, $new);
+            }
+        }
+        $this->assertFalse($files[1]->fresh()->reviewed);
     }
 
     public function test_group_job_preserves_successes_and_requeues_only_unprocessed_originals(): void

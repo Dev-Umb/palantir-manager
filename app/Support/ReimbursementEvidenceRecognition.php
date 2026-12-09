@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Ai\Agents\ReimbursementEvidenceAgent;
+use App\Exceptions\InvoiceRecognitionBusy;
 use App\Models\StoredAttachment;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
@@ -18,7 +19,7 @@ class ReimbursementEvidenceRecognition
 {
     public function __construct(private InvoiceMemoryWorkspace $workspace) {}
 
-    public function normalize(array $response, array $pages, bool $skipNonEvidence = false, bool $independentPages = false): array
+    public function normalize(array $response, array $pages, bool $skipNonEvidence = false, bool $independentPages = false, array $qrHeaders = []): array
     {
         $data = Validator::make($response, [
             'skipped_pages' => ['sometimes', 'array', 'max:50'],
@@ -48,6 +49,7 @@ class ReimbursementEvidenceRecognition
         $issues = $data['page_issues'];
         $counts = [];
         $numbers = [];
+        $itemsPerPage = $qrHeaders ? array_count_values(array_column($data['items'], 'page')) : [];
         foreach ($data['items'] as $item) {
             $page = $item['page'];
             $counts[$page] = ($counts[$page] ?? 0) + 1;
@@ -64,6 +66,14 @@ class ReimbursementEvidenceRecognition
                 $amount = sprintf('%d.%02d', intdiv($cents, 100), $cents % 100);
             }
             $originalAmount = $amount;
+            $header = $qrHeaders[$page] ?? null;
+            if ($header && $itemsPerPage[$page] === 1) {
+                if ($item['kind'] === 'invoice' && $item['date'] === $header['date'] && $originalAmount === $header['qr_amount']) {
+                    $item['number'] = $header['number'];
+                } else {
+                    $issues[] = ['page' => $page, 'message' => '请对照原件二维码核对凭证类型、票面金额及开票日期。'];
+                }
+            }
             $numberKey = ($independentPages ? $page.':' : '').$item['number'];
             if ($item['number'] && isset($numbers[$numberKey])) {
                 $amount = null;
@@ -151,7 +161,7 @@ class ReimbursementEvidenceRecognition
             }
 
             $headers = $batch && $pages === 1 && $images && $attachment->mime_type === 'application/pdf'
-                ? [1 => $this->readInvoiceHeader($path)] : [];
+                ? [1 => $this->readInvoiceHeader($path, $image)] : [];
 
             return [$pages, $done, $selected, $images, $imagePages, $issues, $headers];
         }, $attachment->size);
@@ -192,7 +202,7 @@ class ReimbursementEvidenceRecognition
                     $this->run(['pdftoppm', '-singlefile', '-scale-to', (string) config('reimbursements.render_scale'), '-jpeg', '-jpegopt', 'quality='.config('reimbursements.render_quality'), $path, $path]);
                     $images[] = Image::fromBase64(base64_encode(file_get_contents($path.'.jpg')), 'image/jpeg');
                     $files[count($images)] = $id;
-                    $headers[count($images)] = $this->readInvoiceHeader($path);
+                    $headers[count($images)] = $this->readInvoiceHeader($path, $path.'.jpg');
                 } catch (UnexpectedValueException) {
                     continue;
                 }
@@ -261,14 +271,18 @@ class ReimbursementEvidenceRecognition
         try {
             return $results + $reader->extract($documents, $this);
         } catch (ConnectionException|RequestException|\JsonException $error) {
+            $busy = InvoiceRecognitionBusy::fromFailure($error, $results);
+            if ($busy) {
+                throw $busy;
+            }
             logger()->warning('Invoice text extraction fell back to vision', ['reason' => $error::class, 'files' => count($documents)]);
 
             return $results;
         }
     }
 
-    /** @return array{number: string, date?: string}|null */
-    private function readInvoiceHeader(string $path): ?array
+    /** @return array{number: string, date?: string, qr_amount?: string}|null */
+    private function readInvoiceHeader(string $path, string $image): ?array
     {
         try {
             $text = $this->run(['pdftotext', '-f', '1', '-l', '1', '-layout', '-enc', 'UTF-8', $path, '-']);
@@ -276,18 +290,32 @@ class ReimbursementEvidenceRecognition
             return null;
         }
 
-        return BatchInvoiceTextRecognition::invoiceHeader($text);
+        if (trim($text, " \n\r\t\f") !== '') {
+            return BatchInvoiceTextRecognition::invoiceHeader($text);
+        }
+        try {
+            $symbols = trim($this->run(['ZXingReader', '-formats', 'QRCode', '-1', $image]));
+        } catch (UnexpectedValueException) {
+            return null;
+        }
+        if (! preg_match('/\A[^\r\n]+ QRCode "01,32,,(\d{20}),(\d{1,7}\.\d{2}),(\d{4})(\d{2})(\d{2}),,[0-9A-Fa-f]{4}"\z/', $symbols, $fields)
+            || ! checkdate((int) $fields[4], (int) $fields[5], (int) $fields[3])) {
+            return null;
+        }
+
+        return ['number' => $fields[1], 'date' => $fields[3].'-'.$fields[4].'-'.$fields[5], 'qr_amount' => $fields[2]];
     }
 
     /** @param list<Image> $images
      * @param  list<int>  $pages
-     * @param  array<int, array{number: string, date?: string}|null>  $headers
+     * @param  array<int, array{number: string, date?: string, qr_amount?: string}|null>  $headers
      */
     private function visualResult(string $prompt, array $images, array $pages, bool $batch, bool $independentPages = false, array $headers = []): array
     {
         $headers = array_filter($headers);
-        if ($headers) {
-            $prompt .= "\n以下为原 PDF 文本中唯一标注的票号及开票日期，键为图片页码。逐图核对对应票头；多凭证页不得共用票头，图文冲突请在 page_issues 标记。".json_encode($headers, JSON_THROW_ON_ERROR);
+        $textHeaders = array_filter($headers, fn ($header) => ! isset($header['qr_amount']));
+        if ($textHeaders) {
+            $prompt .= "\n以下为原 PDF 文本中唯一标注的票号及开票日期，键为图片页码。逐图核对对应票头；多凭证页不得共用票头，图文冲突请在 page_issues 标记。".json_encode($textHeaders, JSON_THROW_ON_ERROR);
         }
         $model = $batch ? config('reimbursements.batch_vision_model') : null;
         $provider = $batch && str_starts_with($model, 'deepseek-') ? 'aimon-deepseek' : 'aimon';
@@ -306,11 +334,10 @@ class ReimbursementEvidenceRecognition
         }
         $json = preg_replace('/^\s*```(?:json)?\s*|\s*```\s*$/i', '', $response->text);
 
-        $result = $this->normalize(json_decode($json, true, flags: JSON_THROW_ON_ERROR), $pages, independentPages: $independentPages);
-        foreach ($headers as $page => $header) {
+        $result = $this->normalize(json_decode($json, true, flags: JSON_THROW_ON_ERROR), $pages, independentPages: $independentPages, qrHeaders: array_diff_key($headers, $textHeaders));
+        foreach ($textHeaders as $page => $header) {
             $items = collect($result['items'])->where('page', $page);
-            $item = $items->first();
-            if ($items->count() === 1 && ! BatchInvoiceTextRecognition::matchesInvoiceHeader($item, $header)) {
+            if ($items->count() === 1 && ! BatchInvoiceTextRecognition::matchesInvoiceHeader($items->first(), $header)) {
                 $result['issues'][] = ['page' => $page, 'message' => '票号或开票日期与原件文本不一致，请对照原件核对。'];
             }
         }
