@@ -487,6 +487,18 @@ class ReimbursementBatchTest extends TestCase
         $this->postJson('/reimbursements', $data)->assertCreated();
     }
 
+    public function test_reconciliation_leaves_originals_already_used_in_manual_drafts_alone(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'attention']);
+        $file = $this->recognized($batch);
+        $file->update(['status' => 'failed']);
+        $draft = ReimbursementDraft::create(['id' => (string) Str::uuid(), 'user_id' => $this->owner->id, 'payload' => ['items' => [['attachments' => [$file->upload_id]]]]]);
+        ReimbursementUpload::whereKey($file->upload_id)->update(['draft_id' => $draft->id]);
+        $this->artisan('reimbursements:reconcile-batches')->assertSuccessful();
+        $this->assertSame($draft->id, ReimbursementDraft::sole()->id);
+        $this->assertSame($draft->id, ReimbursementUpload::find($file->upload_id)->draft_id);
+    }
+
     public function test_subscribed_batch_sends_one_trial_reminder_only_after_all_drafts_exist(): void
     {
         config(['wechat.notify.enabled' => true, 'wechat.appid' => 'test', 'wechat.secret' => 'test', 'wechat.notify.templates.reimbursement_result.id' => 'result']);

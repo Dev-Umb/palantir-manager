@@ -133,7 +133,7 @@ class ReimbursementBatchService
             if ($batch->status === 'uploading' || $this->files($batch)->whereIn('status', ['queued', 'processing'])->exists()) {
                 return;
             }
-            $pending = $this->files($batch)->whereNull('draft_id')->where(function ($query) {
+            $pending = $this->files($batch)->availableForDraft()->where(function ($query) {
                 $query->where('status', 'recognized')->orWhere(fn ($q) => $q->where('status', 'failed')->where('mime', 'application/pdf')->whereNotNull('upload_id'));
             })->orderBy('id')->get()->reject(fn ($file) => $file->mime !== 'application/pdf' && ($file->result['sources'] ?? null) === [] && ($file->result['recognition']['status'] ?? null) === 'completed' && ! $file->issues);
             foreach ($pending as $file) {
@@ -182,7 +182,7 @@ class ReimbursementBatchService
             'processed' => $files->whereIn('status', ['recognized', 'failed'])->count(),
             'draft_count' => ReimbursementDraft::where('batch_id', $batch->id)->whereJsonLength('payload->items', '>', 0)->count(),
             'draft_notice_requested' => $batch->draft_notice_status !== null,
-            'failed_names' => $files->where('status', 'failed')->pluck('name')->values()->all(),
+            'failed_names' => $files->where('status', 'failed')->where('mime', '!=', 'application/pdf')->pluck('name')->values()->all(),
             'manual_names' => $files->where('status', 'failed')->whereNotNull('draft_id')->pluck('name')->values()->all(),
             'files' => $details ? $files->map(fn ($file) => $file->only(['id', 'name', 'size', 'mime', 'status']))->all() : [],
         ];

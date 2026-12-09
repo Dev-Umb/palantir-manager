@@ -106,7 +106,7 @@ class ReimbursementEvidenceRecognition
     {
         return $this->workspace->run(function (string $directory) use ($attachment, $previous, $skipNonEvidence): array {
             $path = $directory.'/source';
-            $this->copyVerified($attachment, $path);
+            $this->copyVerified($attachment, $path, $skipNonEvidence ? 100 * 1024 * 1024 : 20 * 1024 * 1024);
             $pages = 1;
             if ($attachment->mime_type === 'application/pdf') {
                 $info = $this->run(['pdfinfo', $path]);
@@ -166,7 +166,7 @@ class ReimbursementEvidenceRecognition
             foreach ($attachments as $id => $attachment) {
                 $path = $directory.'/'.$id;
                 try {
-                    $this->copyVerified($attachment, $path);
+                    $this->copyVerified($attachment, $path, 2 * 1024 * 1024);
                     if (! preg_match('/^Pages:\s+1\s*$/m', $this->run(['pdfinfo', $path]))) {
                         continue;
                     }
@@ -200,15 +200,18 @@ class ReimbursementEvidenceRecognition
         });
     }
 
-    private function copyVerified(StoredAttachment $attachment, string $path): void
+    private function copyVerified(StoredAttachment $attachment, string $path, int $limit): void
     {
+        if ($attachment->size > $limit) {
+            throw new UnexpectedValueException('附件超过当前识别大小限制。');
+        }
         $source = Storage::disk($attachment->disk)->readStream($attachment->object_key);
         if (! is_resource($source)) {
             throw new UnexpectedValueException('附件无法读取。');
         }
         $output = fopen($path, 'wb');
         try {
-            $size = stream_copy_to_stream($source, $output, min($attachment->size + 1, 20971521));
+            $size = stream_copy_to_stream($source, $output, $attachment->size + 1);
         } finally {
             fclose($source);
             fclose($output);

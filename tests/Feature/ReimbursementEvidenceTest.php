@@ -256,6 +256,29 @@ class ReimbursementEvidenceTest extends TestCase
         ReimbursementEvidenceAgent::assertPrompted(fn ($prompt) => count($prompt->attachments) === 2);
     }
 
+    public function test_individual_batch_recognition_reads_a_confirmed_pdf_above_twenty_mib(): void
+    {
+        $disk = Storage::fake('local');
+        $size = 21 * 1024 * 1024;
+        $stream = fopen($disk->path('large.pdf'), 'wb');
+        ftruncate($stream, $size);
+        fclose($stream);
+        $attachment = new StoredAttachment(['disk' => 'local', 'object_key' => 'large.pdf', 'mime_type' => 'application/pdf', 'size' => $size, 'sha256' => hash_file('sha256', $disk->path('large.pdf'))]);
+        $this->mock(InvoiceMemoryWorkspace::class)->shouldReceive('run')->once()->andReturnUsing(fn ($callback) => $callback($disk->path('')));
+        Process::fake(function (PendingProcess $process) {
+            if ($process->command[0] === 'pdfinfo') {
+                return Process::result(output: 'Pages: 1');
+            }
+            file_put_contents(end($process->command).'.jpg', 'test');
+
+            return Process::result();
+        });
+        ReimbursementEvidenceAgent::fake([json_encode(['items' => [$this->candidate()], 'page_issues' => []])])->preventStrayPrompts();
+        $result = app(ReimbursementEvidenceRecognition::class)->recognize($attachment, skipNonEvidence: true);
+        $this->assertSame('completed', $result['status']);
+        $this->assertSame('101.00', $result['items'][0]['amount']);
+    }
+
     public function test_batch_image_uses_skip_instructions_and_finishes_without_candidates(): void
     {
         Storage::fake('local');

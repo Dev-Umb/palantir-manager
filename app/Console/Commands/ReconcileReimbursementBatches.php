@@ -19,8 +19,8 @@ class ReconcileReimbursementBatches extends Command
         ReimbursementBatchFile::where('status', 'processing')->where('updated_at', '<', now()->subMinutes(20))->each(function ($f): void {
             $f->update(['status' => 'failed', 'error' => '处理已中断，请重试。']);
         });
-        $missingPdfs = ReimbursementBatchFile::where('mime', 'application/pdf')->whereNotNull('upload_id')
-            ->whereNull('draft_id')->whereIn('status', ['failed', 'recognized'])->select('batch_id');
+        $missingPdfs = ReimbursementBatchFile::availableForDraft()->where('mime', 'application/pdf')
+            ->whereIn('status', ['failed', 'recognized'])->select('batch_id');
         ReimbursementBatch::where(fn ($batches) => $batches->where('status', 'processing')
             ->orWhere(fn ($query) => $query->whereIn('status', ['completed', 'attention'])->whereIn('id', $missingPdfs)))
             ->eachById(fn ($batch) => $service->finish($batch));

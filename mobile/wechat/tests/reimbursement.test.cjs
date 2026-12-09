@@ -152,7 +152,7 @@ test('expense attachment picker keeps album and PDF paths alongside chat images'
 });
 
 test('finished batch cards disappear while drafts, progress and failed files remain visible',async()=>{
- let batches=[{id:'done',status:'completed',failed_names:[]},{id:'review',status:'attention',failed_names:[]},{id:'running',status:'processing',failed_names:[]},{id:'failed',status:'attention',failed_names:['bad.pdf']},{id:'upload',status:'uploading',total:3,uploaded:2,failed_names:[]}];
+ let batches=[{id:'done',status:'completed',failed_names:[]},{id:'review',status:'attention',failed_names:[]},{id:'running',status:'processing',failed_names:[]},{id:'failed',status:'attention',failed_names:[],manual_names:['bad.pdf']},{id:'upload',status:'uploading',total:3,uploaded:2,failed_names:[]}];
  const draft={id:'draft',revision:1,batch_id:'done',unread:true,payload:{title:'已生成草稿',items:[{amount:'10.00'}]}};
  const api={onClear(){},query:()=>'',request:async url=>url==='/reimbursements/options'?{batch_enabled:true,capabilities:{submit:true},types:[]}:url.startsWith('/reimbursements/batches')?{records:{last_page:1,data:batches}}:{records:{last_page:1,data:[draft]}}};
  const p=load('index',api);p.data.scope='drafts';await p.refresh();
