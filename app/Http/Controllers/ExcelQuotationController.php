@@ -11,6 +11,7 @@ use App\Support\ExcelQuotationEngine;
 use App\Support\ExcelQuotationPlanner;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -20,7 +21,11 @@ use Throwable;
 
 class ExcelQuotationController extends Controller
 {
-    public function __construct(private BusinessFileStorage $storage, private ExcelQuotationEngine $engine) {}
+    public function __construct(
+        private BusinessFileStorage $storage,
+        private ExcelQuotationEngine $engine,
+        private ExcelQuotationPlanner $planner,
+    ) {}
 
     public function index(Request $request): JsonResponse
     {
@@ -35,7 +40,25 @@ class ExcelQuotationController extends Controller
 
     public function show(ExcelQuotationSession $session): JsonResponse
     {
-        return response()->json($session->load(['messages', 'files']));
+        $session->load(['messages', 'files']);
+        try {
+            $card = $this->planner->activeCard($session);
+        } catch (ValidationException $error) {
+            $session->active_run_error = $error->getMessage();
+            $session->parameter_ledger = [...$session->parameter_ledger, 'clarification_card' => null];
+
+            return response()->json($session);
+        }
+        if ($card && $card !== $session->parameter_ledger['clarification_card']) {
+            $session->parameter_ledger = [...$session->parameter_ledger, 'clarification_card' => $card];
+            foreach ($session->messages as $message) {
+                if ($message->cards && in_array($card['id'], array_column($message->cards, 'id'), true)) {
+                    $message->cards = array_map(fn (array $item): array => ($item['id'] ?? null) === $card['id'] ? $card : $item, $message->cards);
+                }
+            }
+        }
+
+        return response()->json($session);
     }
 
     public function template(ExcelQuotationRequest $request, ExcelQuotationSession $session): JsonResponse
@@ -69,29 +92,27 @@ class ExcelQuotationController extends Controller
     public function message(ExcelQuotationRequest $request, ExcelQuotationSession $session): JsonResponse
     {
         $input = $request->validated();
-        $message = DB::transaction(function () use ($session, $input) {
+        $message = DB::transaction(function () use ($session, $input, $request) {
             $current = ExcelQuotationSession::lockForUpdate()->findOrFail($session->id);
             $existing = $current->messages()->where('client_request_id', $input['client_request_id'])->first();
+            $answers = isset($input['answers']) ? ['choices' => $input['answers'], 'inputs' => $input['inputs'] ?? []] : null;
             if ($existing) {
-                abort_if($existing->answers !== ($input['answers'] ?? null)
-                    || (! isset($input['answers']) && $existing->content !== $input['content']), 409, '请求编号已被使用。');
+                $previous = $existing->answers;
+                if ($previous && ! isset($previous['choices'])) {
+                    $previous = ['choices' => $previous, 'inputs' => []];
+                }
+                abort_if(Arr::sortRecursive($previous ?? []) !== Arr::sortRecursive($answers ?? [])
+                    || (! $answers && $existing->content !== $input['content']), 409, '请求编号已被使用。');
 
                 return $existing;
             }
             abort_if($current->busy() || ! $current->template_file_id, 409, '请上传模板并等待当前任务完成。');
-            if (isset($input['answers'])) {
-                $card = $current->parameter_ledger['clarification_card'] ?? null;
+            if ($answers) {
+                $card = $this->planner->activeCard($current);
                 abort_unless($card && $card['id'] === $input['card_id'], 409, '问题已更新，请重新选择。');
-                $labels = [];
-                foreach ($card['questions'] as $question) {
-                    $option = collect($question['options'])->firstWhere('value', '===', $input['answers'][$question['key']] ?? null);
-                    abort_unless($option, 422, '请完整选择所有问题。');
-                    $labels[] = $option['label'];
-                }
-                abort_unless(count($labels) === count($input['answers']), 422);
-                $input['content'] = implode('，', $labels);
+                $input['content'] = $request->confirmationContent($card);
             }
-            $message = $current->messages()->create(['role' => 'user', 'content' => $input['content'], 'answers' => $input['answers'] ?? null,
+            $message = $current->messages()->create(['role' => 'user', 'content' => $input['content'], 'answers' => $answers,
                 'client_request_id' => $input['client_request_id'], 'status' => 'queued']);
             $current->update(['active_run_status' => 'queued', 'active_run_error' => null, 'status' => 'clarifying', 'fill_plan' => null]);
             RunExcelQuotationTurn::dispatch($message->id)->afterCommit();
@@ -102,12 +123,12 @@ class ExcelQuotationController extends Controller
         return response()->json($message, 202);
     }
 
-    public function adjust(ExcelQuotationRequest $request, ExcelQuotationSession $session, ExcelQuotationPlanner $planner): JsonResponse
+    public function adjust(ExcelQuotationRequest $request, ExcelQuotationSession $session): JsonResponse
     {
-        DB::transaction(function () use ($session, $request, $planner): void {
+        DB::transaction(function () use ($session, $request): void {
             $current = ExcelQuotationSession::lockForUpdate()->findOrFail($session->id);
             $this->checkVersion($current, $request->integer('plan_version'));
-            [$plan,$ledger] = $planner->adjust($current, $request->validated());
+            [$plan,$ledger] = $this->planner->adjust($current, $request->validated());
             $current->publishPlan($plan, $ledger);
         });
 

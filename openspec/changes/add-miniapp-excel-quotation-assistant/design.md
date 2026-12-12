@@ -20,3 +20,11 @@
 ## Migration Plan
 
 新增三表，不回填旧业务数据。关闭开关可停止入口和服务。回滚前保留私有文件和数据，逆序撤表仅适用于可丢弃的本地测试库。
+
+## 确认卡选填一体
+
+- 旧的 manual 占位改成带 fields[] 的选项。每个字段包含 key、label、input_type（digit 或 text）、placeholder、unit、required 和可空 suggested_value。保留 quantity 列选择、columns 的 core/core_fx/cny、large.ok、remaining.web/blank 和 terms.included。columns.custom_fx 使用 fx_rate，large.custom_prices 和 terms.fill_quantities 按行 id 必填。remaining.custom_prices 不超过六行时至少填一行，明确其余留空，超过六行必填 bulk_note。web 仅展开缺参考价行，未填继续待确认。运费和开放追问使用 terms.custom_note 的 note。
+- 小程序只显示所选选项的字段。单选项题自动展开，同一卡片保留 answers、answerInputs，切卡清空。数字键盘和多行文本保留键盘间距。参考价必须用户点选才填入，提交时剔除隐藏值。
+- 消息保留 card_id、client_request_id、answers，新增可选 inputs，按题键和字段键两层组织字符串。会话锁内校验活动卡及选项白名单。数字匹配 /^\d{1,12}(?:\.\d{1,8})?$/D 且大于零，文本去首尾空白后至多 2000 字。非法请求返回 422。按选项、字段标签、值与单位拼接消息。answers JSON 存 choices 和 inputs，旧平铺答案视为 inputs 为空，无需迁移。幂等重试比对两者，变更返回 409。
+- 数字先写台账，已补数量优先于模板空值。精算仅接受已识别数量列下的明确补值，保留列边界、已有公式及格式校验。纯结构化路径跳过模型。有 note 或 bulk_note 时清除已回答追问，带已确认台账合并提取一次并应用增量，未解决的口径继续追问。
+- 同时缺数量和运费或说明时，选择已含运费或填写说明也能一并补数量。明确手填的数字优先于同次说明的模型提取结果。旧活动卡按原 id 临时重建，历史消息保持原样。若旧模板未保留可用数量列，保留历史可读并提示重新上传。

@@ -3,7 +3,7 @@ const attachments = require('../../services/attachments');
 const u = require('../../utils/page');
 const root = '/miniapp/quotation-assistant/sessions';
 const empty = {
-  enabled: false, sessionId: '', title: '', messages: [], input: '', answers: {}, card: null,
+  enabled: false, sessionId: '', title: '', messages: [], input: '', answers: {}, answerInputs: {}, card: null,
   plan: null, busy: false, running: false, error: '', edit: null,
   history: [], historyPage: 0, historyMore: false, historyOpen: false, anchor: ''
 };
@@ -103,20 +103,23 @@ Page({
   apply(snapshot) {
     if (!this.current()) return;
     const running = ['queued', 'running'].includes(snapshot.active_run_status);
-    const card = !running && snapshot.parameter_ledger?.clarification_card || null;
+    const card = snapshot.parameter_ledger?.clarification_card || null;
     const plan = snapshot.fill_plan;
-    const answers = {};
-    if (card) {
+    const sameCard = card && snapshot.id === this.data.sessionId && card.id === this.data.card?.id;
+    const answers = sameCard ? this.data.answers : {};
+    const answerInputs = sameCard ? this.data.answerInputs : {};
+    if (card && !sameCard) {
       for (const q of card.questions) {
-        const prior = this.data.card?.id === card.id && this.data.answers[q.key];
         // Financial references require an explicit choice.
-        answers[q.key] = prior || (q.options.some(o => ['core_fx', 'web'].includes(o.value)) ? '' : q.options[0].value);
+        const needsChoice = q.options.length > 1 && q.options.some(o => ['core_fx', 'web', 'blank'].includes(o.value));
+        answers[q.key] = needsChoice ? '' : q.options[0].value;
       }
     }
     const messages = snapshot.messages.map(m => ({id:m.id, role:m.role, content:m.content, status:m.status,
-      cards:(m.cards || []).map(present)}));
+      cards:(m.cards || []).map(c => c.type === 'clarification_card' && !running && card?.id === c.id
+        ? {...card,active:true} : present(c))}));
     this.setData({sessionId:snapshot.id, title:snapshot.template_file_id ? snapshot.title : '',
-      messages, running, answers, card, edit:null, historyOpen:false, error:snapshot.active_run_error || '',
+      messages, running, answers, answerInputs, card, edit:null, historyOpen:false, error:snapshot.active_run_error || '',
       plan:plan ? {version:plan.plan_version, rows:plan.calculated_rows, fx:plan.fx_rate, mode:plan.target_columns} : null,
       anchor:messages.length ? 'm' + messages[messages.length - 1].id : ''});
   },
@@ -175,13 +178,42 @@ Page({
   },
   select(e) {
     const {key,value} = e.currentTarget.dataset;
-    this.setData({answers:{...this.data.answers, [key]:value}});
+    this.setData({answers:{...this.data.answers, [key]:value},error:''});
+  },
+  answerInput(e) {
+    const {key,field,suggestion} = e.currentTarget.dataset;
+    const {answerInputs} = this.data;
+    const value = String(suggestion ?? e.detail.value);
+    this.setData({answerInputs:{...answerInputs,[key]:{...answerInputs[key],[field]:value}},error:''});
   },
   confirm() {
-    const {card,answers} = this.data;
-    if (!card || card.questions.some(q => !answers[q.key])) return this.setData({error:'请点选每一题，确认汇率和网价'});
-    if (Object.values(answers).includes('manual')) return this.setData({error:'请在底部输入框补充具体口径或单价后发送'});
-    return this.submit({answers,card_id:card.id});
+    const {card,answers,answerInputs} = this.data;
+    if (!card || this.data.running) return;
+    const inputs = {};
+    for (const q of card.questions) {
+      const option = q.options.find(o => o.value === answers[q.key]);
+      if (!option) return this.setData({error:'请点选每一题，确认汇率和网价'});
+      const values = {};
+      for (const field of option.fields || []) {
+        const value = (answerInputs[q.key]?.[field.key] || '').trim();
+        if (!value) {
+          if (field.required) return this.setData({error:'请填写' + field.label});
+          continue;
+        }
+        if (field.input_type === 'digit' && (!/^\d{1,12}(?:\.\d{1,8})?$/.test(value) || Number(value) <= 0)) {
+          return this.setData({error:field.label + '请输入大于 0 的数值，整数最多 12 位，小数最多 8 位'});
+        }
+        if (field.input_type === 'text' && Array.from(value).length > 2000) {
+          return this.setData({error:field.label + '不能超过 2000 字'});
+        }
+        values[field.key] = value;
+      }
+      if (Object.keys(values).length) inputs[q.key] = values;
+      else if (q.key === 'remaining' && option.value === 'custom_prices') {
+        return this.setData({error:'请至少填写一项单价，未填行将留空'});
+      }
+    }
+    return this.submit({card_id:card.id,answers,inputs});
   },
   submit(payload) {
     if (this.data.running || !this.data.title) return;

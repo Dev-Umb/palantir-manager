@@ -61,14 +61,32 @@
         </view>
       </view>
       <view wx:elif="{{c.type==='clarification_card'}}" class="card">
-        <view class="row"><text class="heading-q">填表前确认 {{c.questions.length}} 件事</text><text class="pill blue">{{card.id===c.id?'点选确认':'历史口径'}}</text></view>
+        <view class="row"><text class="heading-q">填表前确认 {{c.questions.length}} 件事</text><text class="pill blue">{{c.active?'选填一体':'历史口径'}}</text></view>
         <view wx:for="{{c.questions}}" wx:for-item="q" wx:key="key" class="section-q">
           <view>{{index+1}}. {{q.title}}</view>
-          <block wx:if="{{card.id===c.id}}">
-            <view wx:for="{{q.options}}" wx:key="value" class="choice {{answers[q.key]===item.value?'selected':''}}" data-key="{{q.key}}" data-value="{{item.value}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="select">{{answers[q.key]===item.value?'✓ ':''}}{{item.label}}</view>
+          <block wx:if="{{c.active}}">
+            <view class="line wrap options-q">
+              <view wx:for="{{q.options}}" wx:key="value" class="choice {{answers[q.key]===item.value?'selected':''}}" data-key="{{q.key}}" data-value="{{item.value}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="select">{{answers[q.key]===item.value?'✓ ':''}}{{item.label}}</view>
+            </view>
+            <block wx:for="{{q.options}}" wx:for-item="option" wx:key="value">
+              <view wx:if="{{answers[q.key]===option.value && option.fields && option.fields.length}}" class="inline-q">
+                <view wx:if="{{q.key==='remaining' && option.value==='custom_prices' && option.fields[0].input_type==='digit'}}" class="inline-hint">至少填一项单价，未填行将留空</view>
+                <view wx:for="{{option.fields}}" wx:for-item="field" wx:key="key" class="inline-field">
+                  <view class="row inline-label">
+                    <text class="grow">{{field.label}}{{field.required?'':'（选填）'}}</text>
+                    <view wx:if="{{field.suggested_value}}" class="suggest-q" role="button" hover-class="tap-active" hover-stay-time="120" data-key="{{q.key}}" data-field="{{field.key}}" data-suggestion="{{field.suggested_value}}" bindtap="answerInput">{{q.key==='columns'?'填入参考汇率':'填入参考价'}} {{field.suggested_value}}</view>
+                  </view>
+                  <view wx:if="{{field.input_type==='digit'}}" class="line">
+                    <input type="digit" cursor-spacing="24" adjust-position="{{true}}" class="grow" placeholder="{{field.placeholder}}" value="{{answerInputs[q.key] && answerInputs[q.key][field.key] || ''}}" data-key="{{q.key}}" data-field="{{field.key}}" bindinput="answerInput"/>
+                    <text wx:if="{{field.unit}}" class="inline-unit">{{field.unit}}</text>
+                  </view>
+                  <textarea wx:else auto-height cursor-spacing="24" adjust-position="{{true}}" maxlength="2000" placeholder="{{field.placeholder}}" value="{{answerInputs[q.key] && answerInputs[q.key][field.key] || ''}}" data-key="{{q.key}}" data-field="{{field.key}}" bindinput="answerInput"/>
+                </view>
+              </view>
+            </block>
           </block>
         </view>
-        <button wx:if="{{card.id===c.id}}" class="primary" disabled="{{busy||running}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="confirm">确认以上口径，生成计算核对表 →</button>
+        <button wx:if="{{c.active}}" class="primary" disabled="{{busy||running}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="confirm">确认以上口径，生成计算核对表 →</button>
       </view>
       <view wx:elif="{{c.type==='fill_plan_preview'}}" class="card">
         <view class="row"><text class="heading-q">{{c.calculated_rows.length}} 行计算核对表</text><text class="pill green">Decimal 精算</text></view>
