@@ -13,6 +13,7 @@
 | 项目详情 → 合同 | 同一合同、同一文件索引的 name、kind、content_url，保留整行预览及独立上传权限 |
 | 报销详情、审批与历史版本 | 逐笔附件及全部原件列表沿用 i、j 定位，保留 preview_url、download_url、文件名、类型与 ZIP |
 | 报销申请与草稿核对 | 本地 path 或上传 id 对应的预览接口，按所选原件操作，不移除上传源文件，不修改费用与识别状态 |
+| Excel 报价单助手 | 保留 downloadToLocal、指定 xlsx 类型预览、已有的单文件转发与旧版本回退 |
 | AI 报价 PDF | 保留原预览行为，不增加分享入口 |
 
 ## Approach and rollback

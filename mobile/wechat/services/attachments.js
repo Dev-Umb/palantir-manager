@@ -1,4 +1,19 @@
 const api = require('./api');
+const files=new Set();
+let fileSequence=0;
+api.onClear(()=>{files.forEach(path=>wx.getFileSystemManager().unlink({filePath:path,fail(){}}));files.clear();});
+async function downloadToLocal(file){
+ if(!file||!file.content_url)throw new Error('附件地址无效');
+ const epoch=api.epoch(),data=await api.request(file.content_url,'GET',undefined,false,true);
+ if(epoch!==api.epoch())throw new Error('请重新登录');
+ const extension=file.kind==='pdf'?'pdf':file.kind==='image'?'jpg':(file.name.split('.').pop()||'bin').replace(/[^a-zA-Z0-9]/g,'');
+ const path=wx.env.USER_DATA_PATH+'/attachment-'+Date.now()+'-'+(++fileSequence)+'.'+extension;
+ await new Promise((resolve,reject)=>wx.getFileSystemManager().writeFile({filePath:path,data,success:resolve,fail:()=>reject(new Error('附件保存失败'))}));
+ if(epoch!==api.epoch()){wx.getFileSystemManager().unlink({filePath:path,fail(){}});throw new Error('请重新登录');}
+ files.add(path);
+ return path;
+}
+
 const previews = new Set();
 let sequence = 0;
 
@@ -95,7 +110,7 @@ async function useFile(file, {localPath, isCurrent = () => true}, action, keepPr
 }
 
 function open(file, options = {}) {
- return useFile(file,options,filePath => new Promise((resolve,reject) => {
+ const preview = filePath => new Promise((resolve,reject) => {
   const failure = options.localPath ? (file.kind === 'pdf' ? 'PDF 预览失败' : '图片预览失败') : '无法预览此附件，请在网页打开';
   const callbacks = {success:resolve,fail:() => reject(Error(failure))};
   if (file.kind === 'image') {
@@ -105,9 +120,13 @@ function open(file, options = {}) {
     wx.previewImage({...callbacks,urls:[filePath],showmenu:true});
    }
   } else {
-   wx.openDocument({...callbacks,filePath,...(file.kind === 'pdf' ? {fileType:'pdf'} : {}),showMenu:!!options.showMenu});
+   const fileType = options.fileType || (options.showMenu && file.kind === 'pdf' ? 'pdf' : undefined);
+   wx.openDocument({...callbacks,filePath,...(fileType ? {fileType} : {}),showMenu:options.showMenu === true});
   }
- }),true);
+ });
+ // Typed exports and ordinary previews retain the original download and session cleanup contract.
+ if (options.fileType || !options.showMenu) return downloadToLocal(file).then(preview);
+ return useFile(file,options,preview,true);
 }
 
 async function share(file, options = {}) {
@@ -125,4 +144,4 @@ async function share(file, options = {}) {
  }),false);
 }
 
-module.exports = {open,share};
+module.exports = {open,downloadToLocal,share};

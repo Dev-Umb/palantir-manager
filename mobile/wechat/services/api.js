@@ -1,8 +1,9 @@
 const ORIGIN = 'https://palantir.umb.ink';
 let cookies = [], csrfToken = '', version = '', user = null, generation = 0, dashboardPath = '/', wechatConfigured = false;
+let excelQuotationEnabled = false;
 const listeners = new Set();
 function clear() {
-  cookies = []; csrfToken = ''; version = ''; user = null; generation++;
+  cookies = []; csrfToken = ''; version = ''; user = null; excelQuotationEnabled = false; generation++;
   listeners.forEach(fn => fn());
 }
 function url(path) {
@@ -31,10 +32,12 @@ function request(path, method = 'GET', data, inertia = false, binary = false, up
   const target = url(path), epoch = generation;
   const pathname = path.split('?')[0];
   const cookie = cookies.filter(c => c.expires > Date.now() && (pathname === c.path || pathname.startsWith(c.path.endsWith('/') ? c.path : c.path + '/'))).sort((a,b)=>b.path.length-a.path.length).map(c=>c.name+'='+c.value).join('; ');
+  const quoteEdit = method === 'PATCH' && /^\/miniapp\/quotation-assistant\/sessions\/[^/]+\/fill-plan$/.test(pathname);
+  const overridePatch = quoteEdit && wx.canIUse && !wx.canIUse('request.object.method.PATCH');
   const send = options => {if (!uploadPath) return wx.request(options);delete options.header['Content-Type'];delete options.responseType;delete options.data;delete options.method;return wx.uploadFile({...options,filePath:uploadPath,name:'file',formData:data||{},timeout:120000});};
   return new Promise((resolve, reject) => send({
-    url: target, method, data, timeout: 20000, responseType: binary ? 'arraybuffer' : 'text',
-    header: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', ...(cookie ? { Cookie: cookie } : {}), ...(csrfToken ? {'X-CSRF-TOKEN': csrfToken} : {}), ...(inertia ? {'X-Inertia':'true', ...(version ? {'X-Inertia-Version':version} : {})} : {}) },
+    url: target, method: overridePatch ? 'POST' : method, data, timeout: 20000, responseType: binary ? 'arraybuffer' : 'text',
+    header: { ...(overridePatch ? {'X-HTTP-Method-Override':'PATCH'} : {}), Accept: 'application/json', 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', ...(cookie ? { Cookie: cookie } : {}), ...(csrfToken ? {'X-CSRF-TOKEN': csrfToken} : {}), ...(inertia ? {'X-Inertia':'true', ...(version ? {'X-Inertia-Version':version} : {})} : {}) },
     success(response) {
       if (epoch !== generation) return reject(new Error('账号已变更，请刷新页面'));
       rememberCookies(response);
@@ -55,12 +58,14 @@ function request(path, method = 'GET', data, inertia = false, binary = false, up
 }
 async function session() {
   const result = await request('/miniapp/session');
+  excelQuotationEnabled = result.excelQuotationEnabled === true;
   csrfToken = result.csrfToken; version = result.version; user = result.user; dashboardPath = result.dashboardPath || '/'; wechatConfigured = result.wechatConfigured === true;
   return user;
 }
 async function login(email, password) {
   clear(); await session();
   const result = await request('/miniapp/session', 'POST', {email:email.trim(), password});
+  excelQuotationEnabled = result.excelQuotationEnabled === true;
   csrfToken = result.csrfToken; version = result.version; user = result.user; dashboardPath = result.dashboardPath || '/'; wechatConfigured = result.wechatConfigured === true;
   return user;
 }
@@ -71,6 +76,7 @@ async function wechatLogin(bindingCode = '') {
   const code = await new Promise((resolve,reject)=>wx.login({timeout:10000,success:r=>r.code?resolve(r.code):reject(new Error('未能获取微信凭证，请重试')),fail:()=>reject(new Error('微信登录失败，请重试'))}));
   if (epoch !== generation) throw new Error('账号已变更，请重新登录');
   const result = await request('/miniapp/wechat/login','POST',{code,...(bindingCode?{binding_code:bindingCode}:{})});
+  excelQuotationEnabled = result.excelQuotationEnabled === true;
   csrfToken=result.csrfToken;version=result.version;user=result.user;dashboardPath=result.dashboardPath||'/';
   return user;
 }
@@ -96,9 +102,11 @@ function query(values) {return Object.entries(values).filter(([,v])=>v!=='' && v
 async function canUseChat() {
   try {
     const result = await request('/miniapp/session');
+    excelQuotationEnabled = result.excelQuotationEnabled === true;
     return result.aiChatEnabled === true && (result.user?.permissions || []).includes('ai.harness.view');
   } catch {
+    excelQuotationEnabled = false;
     return false;
   }
 }
-module.exports = {canUseChat,upload:(path,filePath,fields)=>request(path,'POST',fields,false,false,filePath),request, page, session, login, wechatLogin, wechatConfigured:()=>wechatConfigured, logout, clear, query, dashboard:()=>page(dashboardPath), user:()=>user, epoch:()=>generation, onClear(fn){listeners.add(fn); return ()=>listeners.delete(fn);}};
+module.exports = {excelQuotationEnabled:()=>excelQuotationEnabled,canUseChat,upload:(path,filePath,fields)=>request(path,'POST',fields,false,false,filePath),request, page, session, login, wechatLogin, wechatConfigured:()=>wechatConfigured, logout, clear, query, dashboard:()=>page(dashboardPath), user:()=>user, epoch:()=>generation, onClear(fn){listeners.add(fn); return ()=>listeners.delete(fn);}};

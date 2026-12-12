@@ -10,6 +10,7 @@ function setup() {
  const requests=[], previews=[], shares=[], saved=new Map(), directories=new Set(), loading=[];
  const fs={
   readdirSync(){return [];},
+  unlink({filePath}){saved.delete(filePath);},
   mkdirSync(dir){assert.ok(!directories.has(dir));directories.add(dir);},
   writeFile({filePath,data,success}){saved.set(filePath,data);success();},
   rmdirSync(dirPath,recursive){
@@ -38,10 +39,13 @@ test('document menu is opt-in, with distinct local copies for same-name files an
  await Promise.all([attachments.open(pdf,{showMenu:true}),attachments.open({...pdf,content_url:'/attachments/other'},{showMenu:true})]);
  assert.deepEqual(previews.map(o=>saved.get(o.filePath).toString()),['one','other']);
  assert.ok(previews.slice(0,2).every(o=>o.fileType==='pdf' && o.filePath.endsWith('/'+pdf.name)));
- await attachments.open({kind:'pdf',name:'quotation.pdf',content_url:'/quotation'});
- assert.deepEqual(previews.map(o=>o.showMenu),[true,true,false]);
+ await attachments.open({...pdf,content_url:'/next'},{showMenu:true});
  assert.equal(saved.size,1);
- assert.equal(saved.get(previews[2].filePath).toString(),'quotation');
+ assert.equal(saved.get(previews[2].filePath).toString(),'next');
+ await attachments.open({kind:'pdf',name:'quotation.pdf',content_url:'/quotation'});
+ assert.deepEqual(previews.map(o=>o.showMenu),[true,true,true,false]);
+ assert.equal(previews[3].fileType,undefined);
+ assert.equal(saved.get(previews[3].filePath).toString(),'quotation');
  assert.equal(shares.length,0);
  api.clear();
  assert.equal(saved.size+directories.size,0);

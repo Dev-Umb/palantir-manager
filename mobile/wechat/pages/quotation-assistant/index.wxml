@@ -1,0 +1,135 @@
+<navigation-bar title="报价单助手" back="{{true}}" color="#182331" background="#ffffff" />
+<block wx:if="{{enabled}}">
+<view class="bar row">
+  <text class="pill ellipsis grow {{title?'green':'quiet'}}">{{title?'✓ '+title:'未上传 Excel 模板'}}</text>
+  <view class="link" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="history">历史记录</view>
+  <view class="link" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="newQuote">＋ 新报价</view>
+</view>
+<scroll-view class="scrollarea" type="list" scroll-y scroll-into-view="{{anchor}}">
+  <view wx:if="{{!title}}" class="card welcome">
+    <view class="mark">表</view>
+    <view class="headline">报价单 Excel 智能填表助手</view>
+    <view class="desc">发来客户的询价表和单价、重量，我帮你理清口径，查汇率和网价。核对后，按原表格式填回。</view>
+    <view class="line wrap center">
+      <text class="pill green">原格式 100% 不改</text>
+      <text class="pill blue">联网查汇率 / 网价</text>
+      <text class="pill amber">有歧义先确认</text>
+    </view>
+    <view class="drop" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="choose">
+      <view class="heading-q">＋ 从微信聊天选择 Excel 模板</view>
+      <view class="subtle">支持 .xlsx / .xls，最大 20 MB</view>
+      <view class="subtle">支持多个工作表与合并表头</view>
+    </view>
+  </view>
+  <view wx:if="{{!title}}" class="card guide">
+    <view class="heading-q">3 步出表</view>
+    <view class="line"><text class="step">1</text><text class="grow">上传原表，从微信聊天选择 Excel。</text></view>
+    <view class="line"><text class="step">2</text><text class="grow">发送价格和重量，可以直接粘贴多段聊天记录，改口也能继续补充。</text></view>
+    <view class="line"><text class="step">3</text><text class="grow">逐行核对后生成报价，在对话中打开预览或转发给客户。</text></view>
+  </view>
+  <view wx:for="{{messages}}" wx:key="id" wx:for-item="msg" class="message" id="m{{msg.id}}">
+    <view wx:if="{{msg.role==='assistant'}}" class="sender line"><image src="/assets/icons/spark@3x.png"/>报价单助手</view>
+    <view wx:if="{{msg.content}}" class="bubble">{{msg.content}}<text wx:if="{{msg.status==='failed'}}"> · 处理失败</text></view>
+    <block wx:for="{{msg.cards}}" wx:for-item="c" wx:key="type">
+      <view wx:if="{{c.type==='file_upload'}}" class="bubble line">
+        <text class="file-mark">{{c.extension}}</text>
+        <view class="grow"><view class="heading-q">{{c.name}}</view><view class="subtle">{{c.kb}} KB · 模板已上传</view></view>
+      </view>
+      <view wx:elif="{{c.type==='template_blueprint'}}" class="card">
+        <view class="row"><text class="heading-q">模板结构解析完成</text><text class="pill green">原格式已锁定</text></view>
+        <view class="line">
+          <view class="metric"><view class="subtle">工作表与明细</view>{{c.sheets}} 个表 · {{c.item_count}} 项</view>
+          <view class="metric"><view class="subtle">版式保护范围</view>{{c.columns}} 列 · {{c.merged_count}} 处合并</view>
+        </view>
+        <view wx:if="{{c.highlights}}" class="notice green">高亮填报列 · {{c.highlights}}</view>
+        <view wx:for="{{c.anomalies}}" wx:key="*this" class="notice amber">{{item}}</view>
+      </view>
+      <view wx:elif="{{c.type==='parameter_ledger'}}" class="card">
+        <view class="row"><text class="heading-q">口径梳理</text><text class="pill blue">参数账本</text></view>
+        <view wx:for="{{c.revoked}}" wx:key="*this" class="row revoked"><text class="strike">单价 {{item}} 元</text>已按新消息作废</view>
+        <view class="line wrap">
+          <text wx:for="{{c.active_rules}}" wx:key="id" class="pill green">{{item.name}} · {{item.value}} 元/{{item.unit}}</text>
+          <text class="pill blue">人民币 CNY</text>
+        </view>
+      </view>
+      <view wx:elif="{{c.type==='web_search_evidence'}}" class="card">
+        <view class="row"><text class="heading-q">联网查价与汇率</text><text class="pill amber">公开网络参考</text></view>
+        <view wx:for="{{c.references}}" wx:key="index" class="section-q" data-url="{{item.url}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="copySource">
+          <view class="row"><text class="grow">{{item.title}}</text><text class="pill {{item.status==='已确认'?'green':'amber'}}">{{item.status}}</text></view>
+          <view class="value-q">{{item.value}}</view>
+          <view class="subtle">{{item.source}} <text wx:if="{{item.url}}" class="blue-text">复制来源</text></view>
+        </view>
+      </view>
+      <view wx:elif="{{c.type==='clarification_card'}}" class="card">
+        <view class="row"><text class="heading-q">填表前确认 {{c.questions.length}} 件事</text><text class="pill blue">{{card.id===c.id?'点选确认':'历史口径'}}</text></view>
+        <view wx:for="{{c.questions}}" wx:for-item="q" wx:key="key" class="section-q">
+          <view>{{index+1}}. {{q.title}}</view>
+          <block wx:if="{{card.id===c.id}}">
+            <view wx:for="{{q.options}}" wx:key="value" class="choice {{answers[q.key]===item.value?'selected':''}}" data-key="{{q.key}}" data-value="{{item.value}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="select">{{answers[q.key]===item.value?'✓ ':''}}{{item.label}}</view>
+          </block>
+        </view>
+        <button wx:if="{{card.id===c.id}}" class="primary" disabled="{{busy||running}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="confirm">确认以上口径，生成计算核对表 →</button>
+      </view>
+      <view wx:elif="{{c.type==='fill_plan_preview'}}" class="card">
+        <view class="row"><text class="heading-q">{{c.calculated_rows.length}} 行计算核对表</text><text class="pill green">Decimal 精算</text></view>
+        <view class="row notice blue">
+          <view class="grow">{{c.fx_rate?'1 USD = '+c.fx_rate+' CNY':'未设置汇率'}} · {{c.target_labels}}</view>
+          <view wx:if="{{plan.version===c.plan_version}}" class="link" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="editFx">改汇率 / 列</view>
+        </view>
+        <view wx:for="{{c.calculated_rows}}" wx:key="id" class="section-q {{item.warning?'risk':''}}" data-version="{{c.plan_version}}" data-index="{{index}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="editRow">
+          <view class="row"><view class="grow">{{item.warning?'请复核 · ':''}}R{{item.row}} {{item.name}}</view>
+            <text class="value-q">¥{{item.cny_wan}} 万{{item.usd_wan?' · $'+item.usd_wan+' 万':''}}</text></view>
+          <view class="subtle">{{item.sheet}} · {{item.spec}} {{item.quantity_column}} 列</view>
+          <view class="row"><text class="grow">{{item.qty}} {{item.unit}} × ¥{{item.unit_price_cny}} = ¥{{item.amount_cny}}</text><text class="pill blue">{{item.source_label}}</text><text wx:if="{{plan.version===c.plan_version}}" class="link">改</text></view>
+        </view>
+        <view class="row total-q">
+          <view><view>人民币合计</view><text>¥{{c.totals.cny_wan}} 万</text><view>折算前 ¥{{c.total_yuan}} 元</view></view>
+          <view wx:if="{{c.totals.usd_wan}}"><view>美元合计</view><text>${{c.totals.usd_wan}} 万</text></view>
+        </view>
+        <view wx:if="{{plan.version===c.plan_version}}" class="line">
+          <button class="outline" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="editFx">改口径</button>
+          <button class="positive grow" disabled="{{busy||running}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="generate">确认并生成原格式 Excel</button>
+        </view>
+      </view>
+      <view wx:elif="{{c.type==='excel_result'}}" class="card result">
+        <view class="line"><view class="file-mark">XLSX</view><view class="grow"><view class="heading-q">{{c.name}}</view><view class="subtle">v{{c.revision}} · {{c.kb}} KB · 已写入 {{c.written_cells}} 个单元格</view></view></view>
+        <view wx:if="{{c.format_verified}}" class="line wrap"><text class="pill green">✓ 原表格式 100% 零改动</text><text class="pill blue">✓ {{c.merged_count}} 处合并完整</text><text class="pill blue">✓ 表头与行列尺寸已校验</text></view>
+        <view class="line"><view class="metric"><view class="subtle">人民币合计</view>¥{{c.totals.cny_wan}} 万元<view class="subtle">折算前 ¥{{c.total_yuan}} 元</view></view><view wx:if="{{c.totals.usd_wan}}" class="metric"><view class="subtle">美元合计</view>${{c.totals.usd_wan}} 万美元</view></view>
+        <view class="line"><button class="positive grow" data-id="{{msg.id}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="preview">打开预览 Excel</button><button class="outline grow" data-id="{{msg.id}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="share">转发给客户</button></view>
+        <view wx:if="{{plan.version===c.plan_version}}" class="line wrap"><view class="pill blue" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="editFx">改汇率重算</view><view class="pill blue" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="review">修改明细出新版</view></view>
+      </view>
+    </block>
+  </view>
+  <view wx:if="{{running||busy}}" class="subtle center">{{running?'正在整理报价口径…':'正在处理…'}}</view>
+</scroll-view>
+<view wx:if="{{error}}" class="error">{{error}}</view>
+<view class="composer line">
+  <view class="plus" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="choose">＋</view>
+  <textarea class="grow" auto-height maxlength="12000" value="{{input}}" bindinput="type" placeholder="输入单价、重量或粘贴聊天记录" cursor-spacing="18" />
+  <button class="primary" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="send" disabled="{{!title||busy||running||!input}}">{{running?'处理中':'发送'}}</button>
+</view>
+<block wx:if="{{edit||historyOpen}}">
+  <view class="shade" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="close"/>
+  <view class="sheet-q">
+    <view class="row"><text class="heading-q">{{historyOpen?'历史记录':edit.kind==='fx'?'修改结算汇率和填写列':'第 '+edit.row+' 行 · '+edit.name}}</text><view class="link" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="close">关闭</view></view>
+    <scroll-view wx:if="{{historyOpen}}" scroll-y type="list" class="history-q">
+      <view wx:for="{{history}}" wx:key="id" class="section-q" data-id="{{item.id}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="restore">{{item.title}}<view class="subtle">{{item.updated_at}}</view></view>
+      <view wx:if="{{!history.length}}" class="subtle">暂无历史报价</view>
+      <button wx:if="{{historyMore}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="more">查看更多</button>
+    </scroll-view>
+    <block wx:elif="{{edit.kind==='row'}}">
+      <view class="subtle">{{edit.sheet}} · {{edit.spec}} · {{edit.unit}}</view>
+      <view class="label-q">单价（人民币元 / {{edit.unit}}）</view><input type="digit" value="{{edit.unit_price_cny}}" bindinput="field" data-key="unit_price_cny"/>
+      <view class="label-q">总数量 / 重量（同步更新原表 {{edit.quantity_column}} 列，{{edit.unit}}）</view><input type="digit" value="{{edit.qty}}" bindinput="field" data-key="qty"/>
+    </block>
+    <block wx:else>
+      <view class="label-q">1 USD 等于多少 CNY（人民币）</view><input type="digit" value="{{edit.fx_rate}}" bindinput="field" data-key="fx_rate" placeholder="输入结算汇率"/>
+      <view class="choice {{edit.target_columns==='core'?'selected':''}}" data-mode="core" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="mode">全部核心列，含美元换算</view>
+      <view class="choice {{edit.target_columns==='cny'?'selected':''}}" data-mode="cny" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="mode">仅人民币相关列</view>
+    </block>
+    <view wx:if="{{error}}" class="error">{{error}}</view>
+    <button wx:if="{{edit}}" class="primary" disabled="{{busy}}" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="save">保存并重算</button>
+  </view>
+</block>
+</block>
+<view wx:else class="guide subtle">{{error||'正在核对账号权限…'}}</view>

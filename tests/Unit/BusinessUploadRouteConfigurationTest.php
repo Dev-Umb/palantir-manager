@@ -30,4 +30,18 @@ class BusinessUploadRouteConfigurationTest extends TestCase
         $this->assertStringContainsString('post_max_size=201M', $configuration);
         $this->assertStringContainsString('client_max_body_size 201m;', $configuration);
     }
+
+    public function test_only_the_excel_template_endpoint_receives_the_twenty_mib_limit(): void
+    {
+        $configuration = file_get_contents(__DIR__.'/../../deploy/nginx/palantir-business-uploads.conf');
+        $this->assertSame(1, preg_match('~location \x7e "([^"]+quotation-assistant[^"]+)" \{([^}]+)\}~', $configuration, $matches));
+        $session = '/miniapp/quotation-assistant/sessions/01a003c0-5cea-7366-ab2a-d0fdf19fdaec';
+        $this->assertMatchesRegularExpression('~'.$matches[1].'~', $session.'/template');
+        foreach ([$session.'/messages', $session.'/generate', '/miniapp/session', '/reimbursements/uploads', '/quotations'] as $path) {
+            $this->assertDoesNotMatchRegularExpression('~'.$matches[1].'~', $path);
+        }
+        $this->assertStringContainsString('client_max_body_size 21m;', $matches[2]);
+        $this->assertStringContainsString('upload_max_filesize=20M', $matches[2]);
+        $this->assertStringContainsString('post_max_size=21M', $matches[2]);
+    }
 }
