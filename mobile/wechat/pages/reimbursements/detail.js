@@ -1,5 +1,9 @@
 const api=require('../../services/api'),u=require('../../utils/page'),oa=require('./common'),attachments=require('../../services/attachments');
-Page({data:{record:null,loading:false,error:'',progress:true,cc:true,busy:false,canApprove:false,decisionNote:'',decisionResult:''},onLoad(o){this.id=o.id;this.approvalEntry=o.approval==='1';u.attach(this,{record:null,showOriginals:false,approvalEntry:false,rejectSheet:false,canApprove:false,decisionNote:'',decisionResult:'',busy:false});},onUnload:u.unload,onShow(){if(u.requireLogin())this.refresh();},refresh(){if(this.data.busy)return;this.setData({canApprove:false,record:null});return u.run(this,async()=>{await api.session();const record=oa.display((await api.request('/reimbursements/versions/'+this.id)).record);return {record,approvalEntry:this.approvalEntry && oa.isAdmin(),canApprove:this.approvalEntry&&oa.isAdmin()&&record.can_decide};});},toggle(e){const k=e.currentTarget.dataset.key;this.setData({[k]:!this.data[k]});},version(e){u.navigate('/pages/reimbursements/detail?id='+e.currentTarget.dataset.id+(this.approvalEntry?'&approval=1':''));},resubmit(){u.navigate('/pages/reimbursements/form?id='+this.id);},
+Page({data:{record:null,loading:false,error:'',progress:true,cc:true,busy:false,canApprove:false,decisionNote:'',decisionResult:''},onLoad(o){this.id=o.id;this.approvalEntry=o.approval==='1';this.completed=o.completed==='1';u.attach(this,{record:null,showOriginals:false,approvalEntry:false,rejectSheet:false,canApprove:false,decisionNote:'',decisionResult:'',busy:false});},onUnload:u.unload,onShow(){if(u.requireLogin())this.refresh();},refresh(){if(this.data.busy)return;this.setData({canApprove:false,record:null});return u.run(this,async()=>{await api.session();const record=oa.display((await api.request('/reimbursements/versions/'+this.id)).record);return {record,approvalEntry:this.approvalEntry && oa.isAdmin(),canApprove:this.approvalEntry&&!this.completed&&oa.isAdmin()&&record.can_decide};});},toggle(e){const k=e.currentTarget.dataset.key;this.setData({[k]:!this.data[k]});},version(e){u.navigate('/pages/reimbursements/detail?id='+e.currentTarget.dataset.id+(this.approvalEntry?'&approval=1':'')+(this.completed?'&completed=1':''));},resubmit(){
+  if(!this.data.record?.can_resubmit || this.approvalEntry)return;
+  const draft=this.data.record.withdrawal_draft_id;
+  u.navigate('/pages/reimbursements/form?'+(draft?'draft='+draft:'id='+this.id));
+ },
  toggleGroup(e){
   const groups=this.data.record.expenseSummary.groups;
   const index=groups.findIndex(group=>group.description===e.currentTarget.dataset.category);
@@ -16,10 +20,10 @@ Page({data:{record:null,loading:false,error:'',progress:true,cc:true,busy:false,
   this.setData({busy:true,error:'',decisionResult:''});
   let refresh=false;
   try{
-   const confirmed=await new Promise((resolve,reject)=>wx.showModal({title:'撤回这笔报销申请？',content:'审批将停止，已有意见和附件会保留。修改后可重新提交。',confirmText:'撤回申请',success:r=>resolve(r.confirm),fail:reject}));
+   const confirmed=await new Promise((resolve,reject)=>wx.showModal({title:'撤回这笔报销申请？',content:'审批将停止，费用和附件自动保存到我的草稿，已有审批记录会保留。',confirmText:'撤回申请',success:r=>resolve(r.confirm),fail:reject}));
    if(!confirmed || !current())return;
    const result=await api.request('/reimbursements/versions/'+record.id+'/withdraw','POST',{});
-   if(current())this.setData({record:oa.display(result.record),canApprove:false,decisionResult:'已撤回申请'});
+   if(current())this.setData({record:oa.display(result.record),canApprove:false,decisionResult:result.record.withdrawal_draft_id?'已撤回，已保存到我的草稿':'已撤回申请'});
   }catch(e){if(current()){refresh=true;this.setData({error:e.message || '请刷新核对申请状态'});}}
   finally{if(current())this.setData({busy:false});}
   if(refresh && current()){const message=this.data.error;await this.refresh();if(epoch===api.epoch() && this.sequence===sequence+1)this.setData({error:message});}

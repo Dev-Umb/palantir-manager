@@ -85,3 +85,39 @@ test('timebook role hides personal reimbursement links and does not request the 
  assert.equal(h.calls.filter(call=>call.url==='/reimbursements/workspace').length,0);
  h.role([]);await h.p.refresh();assert.equal(h.p.data.canViewReimbursements,true);
 });
+
+test('completed tab resets pagination and opens read-only details, then restores the default inbox',async()=>{
+ const h=setup('reimbursements/index');
+ h.p.data.page=3;
+ const tab=tab=>({currentTarget:{dataset:{tab}}});
+ await h.p.approvalTab(tab('completed'));
+ assert.match(h.calls[0].url,/approvals\?page=1&scope=completed$/);
+ assert.equal(h.p.data.total,1);
+ h.p.open({currentTarget:{dataset:{id:7}}});
+ assert.equal(h.visits[0],'/pages/reimbursements/detail?id=7&approval=1&completed=1');
+ await h.p.approvalTab(tab('pending'));
+ assert.equal(h.calls.at(-1).url,'/reimbursements/approvals?page=1');
+ h.role([]);await h.p.approvalTab(tab('completed'));
+ assert.match(h.p.data.error,/无权/);assert.equal(h.p.data.rows.length,0);
+ const wxml=fs.readFileSync(path.join(root,'pages/reimbursements/index.wxml'),'utf8');
+ assert.match(wxml,/data-tab="completed" bindtap="approvalTab">已完成/);
+ assert.match(wxml,/wx:if="{{completed}}" class="approval-footer".*查看详情/);
+});
+
+test('historical view keeps a newer actionable version read-only and shows finance recipients',async()=>{
+ const h=setup();
+ h.p.onLoad({id:7,approval:'1',completed:'1'});
+ h.record.flow.finance_cc=[{id:2,name:'财务甲'}];
+ await h.p.refresh();
+ assert.equal(h.p.data.canApprove,false);assert.equal(h.p.data.record.financeCc,'财务甲');
+ await h.p.decide(event('approve'));assert.equal(h.calls.some(c=>c.method==='POST'),false);
+ h.p.version({currentTarget:{dataset:{id:8}}});
+ assert.equal(h.visits[0],'/pages/reimbursements/detail?id=8&approval=1&completed=1');
+});
+
+test('withdrawal resumes its private draft rather than creating another version editor',async()=>{
+ const h=setup();h.p.onLoad({id:7});h.record.can_withdraw=true;await h.p.refresh();
+ h.api.request=async()=>({record:{...h.record,status:'withdrawn',can_withdraw:false,can_resubmit:true,withdrawal_draft_id:'existing'}});
+ await h.p.withdraw();assert.match(h.p.data.decisionResult,/我的草稿/);
+ h.p.resubmit();assert.equal(h.visits[0],'/pages/reimbursements/form?draft=existing');
+});

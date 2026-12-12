@@ -23,14 +23,16 @@ function initialValues(draft, source, types) {
 }
 function payloadOf(values) {
     return { ...values, items: values.items.map(item => ({
+        ...Object.fromEntries(['category', 'voucher_label', 'kind', 'payment_date'].filter(key => key in item).map(key => [key, item[key]])),
         description: item.description, amount: item.amount, invoice_date: item.invoice_date || null,
         attachments: item.attachments.map(file => file.id),
         ...(item.evidence_source ? { evidence_source: item.evidence_source } : {}),
     })) };
 }
 
-export default function Form({ draft = null, source = null, types = [], users = [] }) {
+export default function Form({ draft = null, source = null, types = [], users = [], finance_cc = [] }) {
     const [values, setValues] = useState(() => initialValues(draft, source, types));
+    const fromWithdrawal = (source?.status ?? draft?.source_status) === 'withdrawn';
     const [session] = useState(() => ({ id: draft?.id || requestId(), revision: draft?.revision || 0, key: requestId() }));
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState(draft ? '草稿已保存' : '填写费用并上传附件后提交');
@@ -103,7 +105,10 @@ export default function Form({ draft = null, source = null, types = [], users = 
     async function submit(event) {
         event.preventDefault();
         if (lock.current || conflict || failedUpload) return;
-        if (!pendingSubmission && values.items.some(item => !item.description.trim() || Array.from(item.description).length > 20 || !amountCents(item.amount) || !item.attachments.length)) {
+        if (!pendingSubmission && fromWithdrawal && (!total || !values.items.some(item => item.attachments.length) || values.items.some(item => (item.amount && !amountCents(item.amount)) || Array.from(item.description).length > 20))) {
+            setError('请检查费用说明和金额，并为整笔申请保留至少一个附件。'); return;
+        }
+        if (!pendingSubmission && !fromWithdrawal && values.items.some(item => !item.description.trim() || Array.from(item.description).length > 20 || !amountCents(item.amount) || !item.attachments.length)) {
             setError('请填写每项费用的说明（不超过20字）、有效金额，并上传至少一个附件。'); return;
         }
         lock.current = true; setBusy(true); setError('');
@@ -111,7 +116,7 @@ export default function Form({ draft = null, source = null, types = [], users = 
         try {
             if (!body) {
                 await saveDraft();
-                body = { ...payloadOf(values), submission_key: session.key, draft_id: session.id, draft_revision: session.revision };
+                body = { ...payloadOf(values), ...(fromWithdrawal ? { manual_submission: true } : {}), submission_key: session.key, draft_id: session.id, draft_revision: session.revision };
                 setPendingSubmission(body);
             }
             const response = await request('/reimbursements', 'POST', body);
@@ -137,8 +142,8 @@ export default function Form({ draft = null, source = null, types = [], users = 
                     {values.items.map((item, index) => <article className="oa-expense" key={index}>
                         <div className="oa-head"><h3>费用 {index + 1}</h3>{values.items.length > 1 && <button type="button" onClick={() => change({ ...values, items: values.items.filter((_, i) => i !== index) })}>删除费用 {index + 1}</button>}</div>
                         <div className="oa-form-grid">
-                            <label>费用说明 {index + 1}<input required maxLength={20} placeholder="不超过20字" value={item.description} onChange={e => changeItem(index, 'description', Array.from(e.target.value).slice(0, 20).join(''))} /></label>
-                            <label>金额 {index + 1}（元）<input required inputMode="decimal" value={item.amount} onChange={e => changeItem(index, 'amount', e.target.value)} /></label>
+                            <label>费用说明 {index + 1}<input required={!fromWithdrawal} maxLength={20} placeholder="不超过20字" value={item.description} onChange={e => changeItem(index, 'description', Array.from(e.target.value).slice(0, 20).join(''))} /></label>
+                            <label>金额 {index + 1}（元）<input required={!fromWithdrawal} inputMode="decimal" value={item.amount} onChange={e => changeItem(index, 'amount', e.target.value)} /></label>
                             <label>开票日期 {index + 1}（选填）<input type="date" value={item.invoice_date} onChange={e => changeItem(index, 'invoice_date', e.target.value)} /></label>
                         </div>
                         {Array.from(item.description).length > 20 && <p role="alert">原费用说明超过20字，请确认并缩短后提交；原内容尚未修改。</p>}
@@ -148,7 +153,11 @@ export default function Form({ draft = null, source = null, types = [], users = 
                     </article>)}
                     <button type="button" disabled={values.items.length >= 50} onClick={() => change({ ...values, items: [...values.items, emptyItem()] })}>＋ 添加费用</button>
                 </section>
-                <section className="oa-panel"><h2>追加知会人</h2><div className="oa-checks">{users.map(user => <label key={user.id}><input type="checkbox" checked={values.cc.includes(user.id)} onChange={e => change({ ...values, cc: e.target.checked ? [...values.cc, user.id] : values.cc.filter(id => id !== user.id) })} />{user.name}</label>)}</div></section>
+                <section className="oa-panel"><h2>知会人员</h2>
+                    <p>提交时自动知会财务：{finance_cc.map(person => person.name).join('、') || '暂无可用财务账号'}</p>
+                    <h3>追加知会人</h3>
+                    <div className="oa-checks">{users.map(user => <label key={user.id}><input type="checkbox" checked={values.cc.includes(user.id)} onChange={e => change({ ...values, cc: e.target.checked ? [...values.cc, user.id] : values.cc.filter(id => id !== user.id) })} />{user.name}</label>)}</div>
+                </section>
             </fieldset>
             {error && <p role="alert" className="oa-form-error">{error}</p>}
             {conflict && <p>当前输入已保留，请核对后<Link href={`/reimbursements/create?draft=${session.id}`}>重新打开草稿</Link>，不会覆盖另一端的修改。</p>}

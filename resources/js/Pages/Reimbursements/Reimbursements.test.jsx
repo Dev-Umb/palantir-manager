@@ -32,7 +32,8 @@ it('keeps information and actions expanded, only three sections collapsible and 
 it('requires rejection note, sends logged-in decision once and updates final status', async () => {
     let finish; vi.stubGlobal('fetch', vi.fn(() => new Promise((r) => { finish = r; })));
     render(<Show approval_ui={true} record={record} />);
-    fireEvent.click(screen.getByRole('button', { name: '驳回' })); expect(fetch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '打回给申请人' })); expect(fetch).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('审批意见')).toHaveFocus();
     expect(screen.getByRole('status')).toHaveTextContent('请填写');
     fireEvent.click(screen.getByRole('button', { name: '同意' }));
     fireEvent.click(screen.getByRole('button', { name: '同意' })); expect(fetch).toHaveBeenCalledTimes(1);
@@ -124,7 +125,7 @@ it('ordinary applicants retain personal and CC views without OA controls', () =>
     expect(screen.queryByText('流程配置')).not.toBeInTheDocument();
     expect(screen.queryByRole('option', { name: '分配给我的审批' })).not.toBeInTheDocument();
     expect(screen.queryByRole('option', { name: '全部报销' })).not.toBeInTheDocument();
-    expect(screen.queryByText('处理审批 ›')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /审批 \/ 打回/ })).not.toBeInTheDocument();
     unmount();
     render(<Show record={{ ...record, status: 'rejected', can_resubmit: true }} approval_ui={false} />);
     expect(screen.queryByText('审批处理')).not.toBeInTheDocument();
@@ -138,4 +139,64 @@ it('shows cashier notices while preserving read-only OA links', () => {
     expect(screen.getByRole('link', { name: /查看详情/ })).toBeVisible();
     expect(screen.queryByRole('link', { name: /发起报销/ })).toBeNull();
     expect(screen.queryByRole('link', { name: '流程配置' })).toBeNull();
+});
+
+it('keeps personal and OA scopes on one screen with distinct authorized actions', () => {
+    const props = { records: { data: [record] }, filters: { scope: 'mine', workspace: 'application', type: '住宿费' }, capabilities: { manage: true, submit: true, configure: true } };
+    const { rerender } = render(<Index {...props} approval_ui />);
+    expect(screen.getByRole('heading', { name: '报销与审批' })).toBeVisible();
+    for (const name of ['我的报销', '全部报销', '知会我的']) expect(screen.getByRole('button', { name })).toBeVisible();
+    for (const name of ['我的草稿', '报销通知', '流程配置', '＋ 发起报销']) expect(screen.getByRole('link', { name })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '分配给我的审批' }));
+    expect(router.get).toHaveBeenCalledWith('/reimbursements', { scope: 'review', workspace: 'approval', type: '住宿费' });
+    expect(screen.getByRole('link', { name: /审批 \/ 打回/ })).toHaveAttribute('href', record.url);
+    rerender(<Index {...props} records={{ data: [{ ...record, can_decide: false, can_withdraw: true }] }} />);
+    expect(screen.getByRole('link', { name: /查看 \/ 撤回/ })).toHaveAttribute('href', record.url);
+    expect(screen.queryByRole('button', { name: '分配给我的审批' })).toBeNull();
+});
+
+it('returns with an opinion from above the files and displays all CC sources', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response({ record: { ...record, status: 'rejected', can_decide: false } })));
+    render(<Show approval_ui record={{ ...record, flow: { ...record.flow, finance_cc: [{ name: '财务甲' }], cc: [{ name: '固定甲' }] }, cc: [{ name: '追加乙' }] }} />);
+    const button = screen.getByRole('button', { name: '打回给申请人' });
+    expect(button.compareDocumentPosition(screen.getByText('费用明细')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '撤回申请' })).toBeNull();
+    for (const name of ['提交时自动知会财务：财务甲', '流程固定：固定甲', '申请追加：追加乙']) expect(screen.getByText(name)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('审批意见'), { target: { value: ' 补发票 ' } });
+    fireEvent.click(button);
+    await screen.findByText('已打回给申请人。');
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ node_index: 0, decision: 'reject', note: '补发票' });
+    expect(screen.queryByRole('button', { name: '同意' })).toBeNull();
+});
+
+it('requires owner confirmation, handles a stale withdrawal and resumes the returned draft', async () => {
+    const owner = { ...record, can_decide: false, can_withdraw: true };
+    vi.stubGlobal('confirm', vi.fn().mockReturnValueOnce(false).mockReturnValue(true));
+    vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ message: '状态已变化，请刷新' }) })
+        .mockResolvedValueOnce(response({ record: { ...owner, status: 'withdrawn', can_withdraw: false, can_resubmit: true, withdrawal_draft_id: 'd1' } })));
+    render(<Show record={owner} />);
+    const button = screen.getByRole('button', { name: '撤回申请' });
+    expect(screen.queryByRole('button', { name: '同意' })).toBeNull();
+    expect(screen.queryByText(/提交时自动知会财务/)).toBeNull();
+    fireEvent.click(button);
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await screen.findByText('状态已变化，请刷新');
+    expect(screen.queryByText('继续编辑草稿')).toBeNull();
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(await screen.findByRole('link', { name: '继续编辑草稿' })).toHaveAttribute('href', '/reimbursements/create?draft=d1');
+    expect(fetch).toHaveBeenCalledWith(record.url + '/withdraw', expect.objectContaining({ method: 'POST' }));
+    expect(screen.queryByRole('button', { name: '撤回申请' })).toBeNull();
+    expect(screen.getByRole('button', { name: '预览 发票.pdf' })).toBeVisible();
+});
+
+it('keeps cashier and non-current approver views read-only', () => {
+    const { rerender } = render(<Show approval_view record={{ ...record, can_decide: false }} />);
+    expect(screen.queryByText('审批处理')).toBeNull();
+    rerender(<Show approval_ui record={{ ...record, can_decide: false }} />);
+    expect(screen.getByText(/仅当前审批人可打回/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: /同意|打回|撤回/ })).toBeNull();
+    expect(screen.getByText('审批进度')).toBeVisible();
 });

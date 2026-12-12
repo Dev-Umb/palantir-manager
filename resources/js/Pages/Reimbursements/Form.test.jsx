@@ -125,3 +125,25 @@ it('preserves evidence links for retained files and clears only a removed source
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     expect(JSON.parse(fetch.mock.calls[1][1].body).payload.items[0]).not.toHaveProperty('evidence_source');
 });
+
+it('shows automatic finance CC independently from editable additional recipients', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response({ draft })));
+    render(<Form {...props} finance_cc={[{ id: 10, name: '财务甲' }]} draft={draft} />);
+    expect(screen.getByText('提交时自动知会财务：财务甲')).toBeVisible();
+    fireEvent.click(screen.getByLabelText('知会人'));
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(fetch.mock.calls[0][1].body).payload.cc).toEqual([12]);
+});
+
+it('resubmits a withdrawn cross-client draft with shared supporting documents and original metadata', async () => {
+    const items = [{ ...payload.items[0], category: '住宿费', attachments: [] }, { description: '', amount: null, attachments: [file] }];
+    vi.stubGlobal('fetch', vi.fn(async () => response({ record: { url: '/reimbursements/versions/2' } })));
+    render(<Form {...props} draft={{ ...draft, source_status: 'withdrawn', payload: { ...payload, items, reimbursement_id: 1, expected_version: 1 } }} />);
+    fireEvent.click(screen.getByRole('button', { name: '提交申请' }));
+    await waitFor(() => expect(router.visit).toHaveBeenCalledWith('/reimbursements/versions/2'));
+    const body = JSON.parse(fetch.mock.calls[0][1].body);
+    expect(body).toMatchObject({ manual_submission: true, reimbursement_id: 1, expected_version: 1, draft_id: draft.id, draft_revision: 2 });
+    expect(body.items[0].category).toBe('住宿费');
+    expect(body.items[1].attachments).toEqual([file.id]);
+});

@@ -11,7 +11,9 @@ use App\Models\ReimbursementVersion;
 use App\Models\StoredAttachment;
 use App\Models\User;
 use App\Support\ReimbursementEvidenceSources;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class ReimbursementDraftService
@@ -21,6 +23,34 @@ class ReimbursementDraftService
     public function authorize(User $actor, ReimbursementDraft $draft): void
     {
         abort_unless(! $actor->isTimebookOperator() && $actor->id === $draft->user_id, 403);
+    }
+
+    public function fromWithdrawal(ReimbursementVersion $version): ReimbursementDraft
+    {
+        $items = array_map(static fn (array $item): array => [
+            ...Arr::only($item, ['description', 'amount', 'invoice_date', 'category', 'kind', 'voucher_label', 'payment_date', 'evidence_source']),
+            'attachments' => array_column($item['attachments'], 'id'),
+        ], $version->items);
+
+        return ReimbursementDraft::create([
+            'id' => (string) Str::uuid(),
+            'user_id' => $version->user_id,
+            'revision' => 1,
+            'payload' => [
+                ...$version->only(['title', 'type', 'note', 'reimbursement_id']),
+                'expected_version' => $version->number,
+                'items' => $items,
+                'cc' => array_column($version->cc, 'id'),
+            ],
+        ]);
+    }
+
+    public function withdrawalDraft(ReimbursementVersion $version): ?ReimbursementDraft
+    {
+        return ReimbursementDraft::where('user_id', $version->user_id)->whereNull('version_id')
+            ->where('payload->reimbursement_id', $version->reimbursement_id)
+            ->where('payload->expected_version', $version->number)
+            ->oldest()->first();
     }
 
     public function checkSource(User $actor, array $payload): void
