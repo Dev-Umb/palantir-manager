@@ -1,7 +1,12 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const commonPath=path.join(__dirname,'../pages/reimbursements/common.js');
 function common(api={onClear(){}}){const module={exports:{}};vm.runInNewContext(fs.readFileSync(commonPath,'utf8'),{module,require:()=>api,wx:{}});return module.exports;}
-function load(name,api,wx={}){let p;vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../pages/reimbursements/'+name+'.js'),'utf8'),{setTimeout,clearTimeout,console,Page:d=>p=d,require:n=>n.endsWith('/api')?api:n==='./common'?common(api):{unload(){},attach(){},requireLogin:()=>true,run(page,action){page.loaded=action().then(data=>page.setData(data));return page.loaded;}},wx});p.data=JSON.parse(JSON.stringify(p.data));p.setData=(changes,callback)=>{
+function attachments(api,wx){
+ const module={exports:{}};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../services/attachments.js'),'utf8'),{module,require:()=>api,wx});
+ return module.exports;
+}
+function load(name,api,wx={}){let p;vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../pages/reimbursements/'+name+'.js'),'utf8'),{setTimeout,clearTimeout,console,Page:d=>p=d,require:n=>n.endsWith('/api')?api:n==='./common'?common(api):n.endsWith('/attachments')?attachments(api,wx):{unload(){},attach(){},requireLogin:()=>true,run(page,action){page.loaded=action().then(data=>page.setData(data));return page.loaded;}},wx});p.data=JSON.parse(JSON.stringify(p.data));p.setData=(changes,callback)=>{
  for(const [key,value] of Object.entries(changes)){
   const parts=key.split('.');let target=p.data;
   for(const part of parts.slice(0,-1))target=target[part];
@@ -132,8 +137,15 @@ test('batch upload retries failed file in its original expense and leaves succes
  const retry=p.localFiles[0];p.localFiles=[];fail=false;await p.uploadAttachments([retry]);assert.equal(p.data.items.length,1);assert.equal(p.data.items[0].failed.length,0);assert.equal(p.data.items[0].attachments.length,1);
 });
 test('local preview works before upload and does not clear failure status',async()=>{
- let path;const p=load('form',{onClear(){},epoch:()=>1},{openDocument:o=>{path=o.filePath;o.success();}});
- p.data.attachmentCards=[{name:'a.pdf',path:'/queued.pdf',red:true}];await p.previewAttachment({currentTarget:{dataset:{index:0}}});assert.equal(path,'/queued.pdf');assert.equal(p.data.attachmentCards[0].red,true);
+ let preview;const wx={openDocument:o=>{preview=o;o.success();},showToast(){}};
+ const p=load('form',{onClear(){},epoch:()=>1},wx);
+ const event={currentTarget:{dataset:{index:0}}};
+ p.data.attachmentCards=[{name:'a.pdf',path:'/queued.pdf',red:true}];
+ await p.previewAttachment(event);
+ assert.equal(preview.filePath,'/queued.pdf');assert.equal(preview.showMenu,true);
+ wx.openDocument=o=>o.fail();
+ await p.previewAttachment(event);
+ assert.equal(p.data.error,'PDF 预览失败');assert.equal(p.data.attachmentCards[0].red,true);
 });
 test('explicitly associating payment evidence removes generated duplicate expense but preserves target amount',async()=>{
  const invoice={id:'invoice',name:'发票.pdf'},payment={id:'payment',name:'付款.png',evidence_status:'attention'};
