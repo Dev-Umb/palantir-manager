@@ -203,7 +203,9 @@ def inspect_sheet(sheet):
                                       unit=value(r, unit), quantities=quantities,
                                       non_empty=list(occupied), formulas=formulas))
     items = info["item_rows"]
-    info["quantity_columns"] = [k for k in info["quantity_columns"] if any(k in i["quantities"] for i in items)]
+    candidates = info["quantity_columns"]
+    populated = [k for k in candidates if any(k in i["quantities"] for i in items)]
+    info["quantity_columns"] = populated or [k for k in candidates if any(k not in i["non_empty"] for i in items)]
     issues = info["anomalies"]
     if len(info["quantity_columns"]) > 1:
         issues.append("存在多个数量列 " + " / ".join(info["quantity_columns"]))
@@ -265,16 +267,19 @@ def calculate(blueprint, plan):
             coordinate = column + str(row)
             if coordinate in formulas:
                 raise ValueError(f"{coordinate} 已有公式，不能覆盖")
-            writes.append(dict(sheet=name, coordinate=coordinate, numeric_value=str(value), display_text=str(value)))
+            numeric = format(value, "f")
+            writes.append(dict(sheet=name, coordinate=coordinate, numeric_value=numeric, display_text=numeric))
 
         for entry in inputs:
             r = entry["row"]
             col = entry["quantity_column"]
-            if r not in items or (name, r) in used or col not in items[r]["quantities"]:
+            if r not in items or (name, r) in used or col not in sheet["quantity_columns"]:
                 raise ValueError("明细行或数量列不在模板范围内")
             used.add((name, r))
             item = items[r]
-            original = number(item["quantities"][col])
+            if col not in item["quantities"] and col in item["non_empty"]:
+                raise ValueError(f"{col}{r} 已有非数值内容，不能覆盖")
+            original = number(item["quantities"][col]) if col in item["quantities"] else None
             qty = number(entry.get("qty", original))
             price = number(entry["unit_price_cny"])
             amount = qty * price

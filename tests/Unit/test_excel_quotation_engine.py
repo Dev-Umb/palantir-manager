@@ -108,6 +108,58 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             engine.calculate(self.blueprint, self.plan)
 
+    def test_fill_explicit_weight_in_an_empty_quantity_column(self):
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["品名", "单位", "重量（t）", "单价（元）", "合价（元）"])
+        sheet.append(["挂篮", "t"])
+        sheet["C2"].number_format = "0.000"
+        sheet["C2"].fill = PatternFill("solid", fgColor="FF92D050")
+        sheet.append(["总计", None, "=SUM(C2:C2)", None, "=SUM(E2:E2)"])
+        book.save(self.path)
+        book = load_workbook(self.path)
+        style = engine.signature(book.active["C2"])
+        blueprint = engine.inspect(book)
+        self.assertEqual(blueprint["sheets"][0]["quantity_columns"], ["C"])
+        row = dict(sheet=sheet.title, row=2, quantity_column="C", unit_price_cny="6200", qty="12.375")
+        result = engine.calculate(blueprint, dict(target_columns="cny", rows=[row]))
+        self.assertEqual(result["total_yuan"], "76725.00")
+        engine.fill(book, result["cell_writes"], self.output, blueprint["format_fingerprint"])
+        result_sheet = load_workbook(self.output).active
+        self.assertEqual(result_sheet["C2"].value, 12.375)
+        self.assertEqual(engine.signature(result_sheet["C2"]), style)
+        self.assertEqual(result_sheet["E2"].value, 76725)
+        self.assertEqual(result_sheet["C3"].value, "=SUM(C2:C2)")
+        self.assertEqual(result_sheet["E3"].value, "=SUM(E2:E2)")
+
+    def test_eight_decimal_quantity_stays_in_fixed_notation_for_fill(self):
+        self.book.active["G5"] = None
+        blueprint = engine.inspect(self.book)
+        row = dict(self.plan["rows"][0], qty="0.00000001")
+        result = engine.calculate(blueprint, dict(self.plan, rows=[row]))
+        cells = {w["coordinate"]: w["numeric_value"] for w in result["cell_writes"]}
+        self.assertEqual(cells["G5"], "0.00000001")
+        engine.fill(self.book, result["cell_writes"], self.output, blueprint["format_fingerprint"])
+        self.assertEqual(load_workbook(self.output).active["G5"].value, 0.00000001)
+
+    def test_missing_quantity_requires_a_positive_value_in_a_bound_blank_cell(self):
+        sheet = self.book.active
+        sheet["G5"] = None
+        sheet["G6"] = "=1+1"
+        sheet["G7"] = "见附件"
+        blueprint = engine.inspect(self.book)
+        self.assertEqual(blueprint["sheets"][0]["quantity_columns"], ["E", "G"])
+        row = self.plan["rows"][0]
+        result = engine.calculate(blueprint, dict(self.plan, rows=[row]))
+        self.assertIn("G5", [w["coordinate"] for w in result["cell_writes"]])
+        for changes in [dict(qty=None), dict(qty="0"), dict(qty="-1"), dict(qty="=3"),
+                        dict(quantity_column="F"), dict(quantity_column="K"), dict(row=6), dict(row=7)]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                engine.calculate(blueprint, dict(self.plan, rows=[dict(row, **changes)]))
+        del row["qty"]
+        with self.assertRaises(ValueError):
+            engine.calculate(blueprint, dict(self.plan, rows=[row]))
+
     def test_formula_injection_and_existing_formula(self):
         for address, value in [("Z5","7"), *[("H5", x+"1") for x in "=+-@\t\r"]]:
             with self.assertRaises(ValueError):

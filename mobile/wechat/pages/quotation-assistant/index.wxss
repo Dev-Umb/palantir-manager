@@ -26,6 +26,16 @@
 .risk{border-radius:12rpx;padding:16rpx 12rpx}.value-q{font-weight:650;font-size:25rpx;color:#16794f}
 .choice{border-radius:16rpx;border:2rpx solid #dae3ef;padding:18rpx;margin-top:14rpx;color:#485971}
 .selected{background:#edf4ff;border-color:#2864bd;color:#2059a0;font-weight:600}
+.options-q .choice{margin-right:12rpx;padding:14rpx 18rpx;font-size:24rpx}
+.inline-q{margin-top:16rpx;padding:18rpx 20rpx;border-radius:20rpx;background:#f6f9fe;border:2rpx solid #cfe0f7}
+.inline-hint{font-size:23rpx;color:#2864bd;margin-bottom:14rpx}
+.inline-field+.inline-field{margin-top:18rpx}
+.inline-label{color:#485971;font-size:23rpx;font-weight:600;margin-bottom:8rpx}
+.suggest-q{margin-left:12rpx;background:#e5efff;color:#2059a0;font-size:22rpx;line-height:34rpx;border-radius:30rpx;padding:10rpx 16rpx}
+.inline-unit{margin-left:12rpx;font-size:23rpx;color:#52657c;font-weight:600;white-space:nowrap}
+.inline-q input,.inline-q textarea{border:2rpx solid #dae3ef;border-radius:16rpx;font-size:26rpx}
+.inline-q input{height:72rpx;padding:0 18rpx;font-weight:600;font-variant-numeric:tabular-nums}
+.inline-q textarea{min-height:110rpx;max-height:300rpx;line-height:40rpx;padding:12rpx 18rpx}
 .total-q{background:#182f50;color:#d6e4fa;border-radius:18rpx;padding:22rpx;margin-top:22rpx;font-size:23rpx}
 .total-q text{color:white;font-size:32rpx;font-weight:650}.total-q>view+view text{color:#80e8bf}
 button{font-weight:600;font-size:26rpx;line-height:40rpx;border-radius:16rpx;padding:19rpx 18rpx}

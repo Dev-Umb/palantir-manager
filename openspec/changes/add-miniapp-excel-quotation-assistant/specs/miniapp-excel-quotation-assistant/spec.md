@@ -43,3 +43,30 @@ The system SHALL provide template status, history, new sessions, Excel selection
 #### Scenario: Deliver a revision
 - **WHEN** a verified result is available
 - **THEN** the owner can preview xlsx with menu, forward via shareFileMessage or menu fallback, and create another revision while ordinary attachments retain menu disabled
+
+### Requirement: Inline choices and values on a single clarification card
+The assistant SHALL replace manual placeholders with selectable options carrying optional fields[] descriptors (key, label, input_type digit or text, placeholder, unit, required, suggested_value). Only the selected option authorizes its question's input keys.
+
+#### Scenario: Submit confirmed numeric values
+- **WHEN** a user selects a quantity column, columns.custom_fx with fx_rate, large.custom_prices, remaining.custom_prices or terms.fill_quantities
+- **THEN** the assistant records choices and positive decimal strings by item id before calculation, preserves existing formulas, and makes no model call for a structured-only submission
+- **AND** a blank quantity cell under an identified quantity header accepts an explicit quantity, while unrelated columns remain protected
+
+#### Scenario: Confirm partial prices and optional suggestions
+- **WHEN** up to six unpriced items remain
+- **THEN** custom_prices accepts at least one row, labels unfilled rows as left blank and offers same-unit reference values for explicit use only
+- **AND** web accepts listed prices and offers optional fields only for unmatched rows, leaving unanswered rows pending
+
+#### Scenario: Extract only the written supplement
+- **WHEN** more than six outstanding rows require remaining.bulk_note or an open question or freight needs terms.note through custom_note
+- **THEN** the assistant clears the answered clarification, uses the updated ledger and extracts only submitted notes together once, retaining structured confirmations
+
+#### Scenario: Protect input and tolerate retries
+- **WHEN** a message includes card_id, answers, optional inputs keyed by question then field, and client_request_id
+- **THEN** reject unknown keys, missing required fields, non-positive decimals, more than 12 integer or 8 fractional digits and trimmed text over 2000 characters with 422
+- **AND** store choices and inputs in the existing answers JSON with a readable message, read legacy flat answers, and return 409 for a stale card or changed choices or inputs on a retry
+
+#### Scenario: Edit while the session refreshes
+- **WHEN** a single-option question opens or a choice with fields is selected
+- **THEN** Skyline shows inline digit or multiline text controls with units, keyboard clearance and optional explicit suggestion buttons, including a lone custom_fx when no rate or domestic option is available
+- **AND** polling preserves selections and edits for the same card id, a new card resets them, and confirmation validates and submits all selected values in one request

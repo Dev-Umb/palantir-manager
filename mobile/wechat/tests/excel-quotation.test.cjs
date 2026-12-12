@@ -108,6 +108,149 @@ test('multi-question selection explicitly confirms online references and polls o
   assert.equal(calls.length,2);
 });
 
+function clarification(questions, id = 'card') {
+  const card = {type:'clarification_card',id,questions};
+  return {...uploaded,parameter_ledger:{clarification_card:card},
+    messages:[...uploaded.messages,{id:'confirm',role:'assistant',cards:[card]}]};
+}
+
+const digit = (key,label,unit,required = true,suggested_value = null) =>
+  ({key,label,unit,required,suggested_value,input_type:'digit',placeholder:'请填写'});
+const note = key => ({key,label:'补充说明',input_type:'text',required:true,placeholder:'请输入说明'});
+const input = (page,key,field,value) => page.answerInput({...event({key,field}),detail:{value}});
+
+test('the active card combines choices, reference values and typed fields in one submission',async t=>{
+  const {page,calls,responses}=setup(t);
+  const rate = digit('fx_rate','自定义汇率','CNY/USD',true,'7.25');
+  const price = digit('0:17','木模板','元/m²',false,'38');
+  const snapshot = clarification([
+    {key:'quantity',options:[{value:'G'},{value:'E'}]},
+    {key:'columns',options:[{value:'core_fx'},{value:'custom_fx',fields:[rate]}]},
+    {key:'large',options:[{value:'ok'},{value:'custom_prices',fields:[digit('0:11','挂篮单价','元/t')]}]},
+    {key:'terms',options:[{value:'custom_note',fields:[note('note')]}]},
+    {key:'remaining',options:[{value:'blank'},{value:'custom_prices',fields:[price,digit('0:16','胶合板','元/t',false)]}]}
+  ]);
+  page.apply(snapshot);
+  assert.equal(page.data.messages.at(-1).cards[0].active,true);
+  assert.equal(page.data.answers.terms,'custom_note');
+  assert.equal(page.data.answers.columns,'');
+  assert.equal(page.data.answers.remaining,'');
+  const answers = {quantity:'E',columns:'custom_fx',large:'custom_prices',terms:'custom_note',remaining:'custom_prices'};
+  for (const [key,value] of Object.entries(answers)) page.select(event({key,value}));
+  await page.confirm();
+  assert.match(page.data.error,/请填写自定义汇率/);
+  assert.deepEqual(page.data.answerInputs,{});
+  input(page,'columns','fx_rate','7.20');
+  input(page,'large','0:11','6200');
+  input(page,'terms','note','   450 公里已含运费  ');
+  await page.confirm();
+  assert.match(page.data.error,/至少填写一项单价/);
+  assert.equal(calls.length,0);
+  page.answerInput(event({key:'remaining',field:price.key,suggestion:price.suggested_value}));
+  assert.equal(page.data.answerInputs.remaining['0:17'],'38');
+  responses.push({id:'confirmed'},{...snapshot,active_run_status:'queued'});
+  await page.confirm();
+  assert.equal(calls.filter(call=>call.method==='POST').length,1);
+  assert.ok(calls[0].url.endsWith(root+'/s/messages'));
+  const {client_request_id,...payload} = calls[0].data;
+  assert.match(client_request_id,/^[0-9a-f-]{36}$/);
+  assert.deepEqual(payload,{card_id:'card',answers,inputs:{
+    columns:{fx_rate:'7.20'},large:{'0:11':'6200'},terms:{note:'450 公里已含运费'},remaining:{'0:17':'38'}
+  }});
+});
+
+test('polling preserves same-card edits and choices through running state but clears them on a new card',async t=>{
+  const {page,responses}=setup(t);
+  const questions = [
+    {key:'columns',options:[{value:'custom_fx',fields:[digit('fx_rate','汇率','CNY/USD')]}]},
+    {key:'terms',options:[{value:'included'},{value:'custom_note',fields:[note('note')]}]}
+  ];
+  const snapshot=clarification(questions);
+  page.apply(snapshot);
+  assert.equal(page.data.answers.columns,'custom_fx');
+  page.select(event({key:'terms',value:'custom_note'}));
+  input(page,'terms','note','未完成的说明  ');
+  input(page,'columns','fx_rate','7.');
+  responses.push({...snapshot,active_run_status:'running'},snapshot,clarification(questions,'next'));
+  await page.refresh();
+  assert.ok(!page.data.messages.at(-1).cards[0].active);
+  await page.refresh();
+  assert.deepEqual(page.data.answers,{columns:'custom_fx',terms:'custom_note'});
+  assert.deepEqual(page.data.answerInputs,{columns:{fx_rate:'7.'},terms:{note:'未完成的说明  '}});
+  await page.refresh();
+  assert.deepEqual(page.data.answerInputs,{});
+  assert.equal(page.data.answers.terms,'included');
+});
+
+test('missing quantity requires a positive decimal within the API precision limits',async t=>{
+  const {page,calls,responses}=setup(t);
+  page.apply(clarification([{key:'terms',options:[{value:'fill_quantities',fields:[digit('0:3','重量','t')]}]}]));
+  await page.confirm();
+  assert.match(page.data.error,/请填写重量/);
+  for (const bad of ['-2','0.0','1e2','7.','1234567890123','1.000000001']) {
+    input(page,'terms','0:3',bad);
+    await page.confirm();
+    assert.match(page.data.error,/大于 0/);
+  }
+  assert.equal(calls.length,0);
+  input(page,'terms','0:3','0.00000001');
+  responses.push({id:'confirmed'},uploaded);
+  await page.confirm();
+  assert.deepEqual(calls[0].data.inputs,{terms:{'0:3':'0.00000001'}});
+  assert.deepEqual(page.data.answerInputs,{});
+});
+
+test('switching to web sends only unmatched fields and allows them to stay empty',async t=>{
+  const {page,calls,responses}=setup(t);
+  const unmatched = digit('1:13','木板','元/m²',false);
+  const snapshot = clarification([{key:'remaining',options:[
+    {value:'web',fields:[unmatched]},
+    {value:'custom_prices',fields:[digit('1:12','钢构','元/t',false,'4600'),unmatched]}
+  ]}]);
+  page.apply(snapshot);
+  page.select(event({key:'remaining',value:'custom_prices'}));
+  input(page,'remaining','1:12','5500');
+  page.select(event({key:'remaining',value:'web'}));
+  responses.push(Error('offline'),{id:'confirmed'},uploaded);
+  await page.confirm();
+  assert.deepEqual(calls[0].data.inputs,{});
+  input(page,'remaining','1:13','37.8');
+  await page.confirm();
+  assert.deepEqual(calls[1].data.inputs,{remaining:{'1:13':'37.8'}});
+  assert.notEqual(calls[1].data.client_request_id,calls[0].data.client_request_id);
+});
+
+test('bulk note validates trimmed length and preserves the idempotency key on retry',async t=>{
+  const {page,calls,responses}=setup(t);
+  page.apply(clarification([{key:'remaining',options:[{value:'custom_prices',fields:[note('bulk_note')]}]}]));
+  for (const [value,error] of [['  ',/请填写/],['项'.repeat(2001),/2000 字/]]) {
+    input(page,'remaining','bulk_note',value);
+    await page.confirm();
+    assert.match(page.data.error,error);
+  }
+  assert.equal(calls.length,0);
+  input(page,'remaining','bulk_note','  承台5850\n其他5900  ');
+  responses.push(Error('offline'),{id:'confirmed'},uploaded);
+  await page.confirm();
+  await page.confirm();
+  assert.deepEqual(calls[0].data.inputs,{remaining:{bulk_note:'承台5850\n其他5900'}});
+  assert.deepEqual(calls[0].data,calls[1].data);
+});
+
+test('Skyline reveals selected fields inline with units, reference action and keyboard clearance',()=>{
+  const wxml=read('pages/quotation-assistant/index.wxml').split("c.type==='clarification_card'")[1].split("c.type==='fill_plan_preview'")[0];
+  assert.match(wxml,/answers\[q.key\]===option.value && option.fields/);
+  assert.match(wxml,/wx:for="{{option.fields}}"/);
+  assert.match(wxml,/field.unit/);
+  assert.match(wxml,/data-suggestion="{{field.suggested_value}}" bindtap="answerInput"/);
+  for (const tag of ['input type="digit"','textarea wx:else auto-height']) {
+    const element=wxml.split('<'+tag)[1].split('/>')[0];
+    assert.match(element,/cursor-spacing="24" adjust-position="{{true}}"/);
+    assert.match(element,/answerInputs\[q.key\]\[field.key\]/);
+    assert.match(element,/bindinput="answerInput"/);
+  }
+});
+
 test('text retry reuses the idempotency key and logout erases quotation state',async t=>{
   const {page,calls,responses}=setup(t);
   page.apply(uploaded);
