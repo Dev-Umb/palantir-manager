@@ -776,7 +776,12 @@ class ReimbursementBatchTest extends TestCase
         foreach ($ids as $id) {
             $this->postJson('/reimbursements/uploads/'.$id.'/evidence/review')->assertOk();
         }
-        $this->postJson('/reimbursements', $data)->assertCreated();
+        $version = $this->postJson('/reimbursements', $data)->assertCreated()->json('record');
+        $draftId = $this->postJson($version['url'].'/withdraw')->assertOk()->json('record.withdrawal_draft_id');
+        $restored = ReimbursementDraft::findOrFail($draftId);
+        $this->assertEqualsCanonicalizing($ids, collect($restored->payload['items'])->pluck('attachments.0')->all());
+        $this->postJson('/reimbursements', [...$restored->payload, 'manual_submission' => true, 'submission_key' => (string) Str::uuid(),
+            'draft_id' => $draftId, 'draft_revision' => $restored->revision])->assertCreated()->assertJsonPath('record.number', 2);
     }
 
     public function test_reconciliation_leaves_originals_already_used_in_manual_drafts_alone(): void

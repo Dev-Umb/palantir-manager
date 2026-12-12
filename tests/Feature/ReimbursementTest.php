@@ -67,7 +67,9 @@ class ReimbursementTest extends TestCase
         $this->get('/reimbursements?workspace=approval&scope=all')->assertOk()->assertInertia(fn ($page) => $page
             ->component('Reimbursements/Index')->where('approval_ui', false)
             ->where('filters.workspace', 'application')->where('filters.scope', 'mine')->has('records.data', 1)
-            ->where('nav', fn ($nav) => collect($nav)->firstWhere('key', 'reimbursement-approvals')['visible'] === false));
+            ->where('nav.2.key', 'reimbursements')->where('nav.2.label', '报销申请')
+            ->where('nav.2.href', route('reimbursements.index'))
+            ->where('nav', fn ($nav) => ! collect($nav)->contains('key', 'reimbursement-approvals')));
         $this->actingAs($this->reviewer)->get('/reimbursements?scope=cc')->assertOk()->assertInertia(fn ($page) => $page
             ->where('filters.scope', 'cc')->has('records.data', 1));
         $this->getJson('/reimbursements?scope=review')->assertOk()->assertJsonPath('records.data.0.id', $record['id']);
@@ -77,7 +79,9 @@ class ReimbursementTest extends TestCase
         $this->admin->roles()->attach($role);
         $this->actingAs($this->admin)->get('/reimbursements?workspace=approval')->assertOk()->assertInertia(fn ($page) => $page
             ->where('approval_ui', true)->where('filters.workspace', 'approval')->where('filters.scope', 'all')
-            ->where('nav', fn ($nav) => collect($nav)->firstWhere('key', 'reimbursement-approvals')['visible'] === true));
+            ->where('nav.2.label', '报销与审批')->where('nav.2.visible', true));
+        $this->get('/reimbursements?scope=mine')->assertInertia(fn ($page) => $page
+            ->where('approval_ui', true)->where('filters.scope', 'mine')->has('records.data', 0));
     }
 
     public function test_pc_form_and_new_manual_draft_reuse_existing_authorization_and_revision_rules(): void
@@ -120,6 +124,69 @@ class ReimbursementTest extends TestCase
         $this->actingAs($this->owner)->postJson('/reimbursements', $next)->assertCreated()->assertJsonPath('record.number', 2)->assertJsonPath('record.node_index', 0);
         $this->get($url)->assertConflict();
         $this->assertSame('rejected', ReimbursementVersion::findOrFail($record['id'])->status);
+    }
+
+    public function test_submission_notifies_finance_once_and_respects_existing_cc_and_cashier_triggers(): void
+    {
+        $finance = Role::firstOrCreate(['name' => 'finance'], ['label' => '财务']);
+        $cashier = Role::firstOrCreate(['name' => 'cashier'], ['label' => '出纳']);
+        $accountant = $this->person();
+        $additional = $this->person();
+        $dualRole = $this->person();
+        $fixed = $this->person();
+        $finance->users()->attach([$accountant->id, $additional->id, $dualRole->id]);
+        $dualRole->roles()->attach($cashier);
+        $this->flow([[$this->reviewer->id], [$this->admin->id]], cc: [$fixed->id, $additional->id], triggers: ['node:0']);
+        $this->actingAs($this->owner)->get('/reimbursements/create')->assertInertia(fn ($page) => $page
+            ->has('finance_cc', 2)->where('finance_cc.0.id', $accountant->id));
+
+        $input = [...$this->input(), 'cc' => [$additional->id]];
+        $record = $this->submit($input);
+        $this->assertSame([$accountant->id, $additional->id], array_column($record['flow']['finance_cc'], 'id'));
+        $this->assertSame([$additional->id], array_column($record['cc'], 'id'));
+        $this->assertSame($record['id'], $this->submit($input)['id']);
+        $this->assertSame(2, ReimbursementNotice::where('event', 'cc:submitted')->count());
+        $this->actingAs($fixed)->getJson($record['url'])->assertForbidden();
+        $this->actingAs($accountant)->getJson('/reimbursements?scope=cc')->assertJsonPath('records.data.0.id', $record['id']);
+        $this->get($record['items'][0]['attachments'][0]['preview_url'])->assertOk();
+        $this->getJson('/reimbursements?scope=all')->assertForbidden();
+        $this->decision($accountant, $record)->assertForbidden();
+        $this->postJson($record['url'].'/withdraw')->assertForbidden();
+        $this->decision($this->reviewer, $record)->assertOk();
+        $this->actingAs($fixed)->getJson($record['url'])->assertOk();
+        $this->assertSame(0, ReimbursementNotice::where('user_id', $dualRole->id)->count());
+        $this->decision($this->admin, $record, node: 1)->assertOk();
+        $this->assertSame(['cc:approved'], ReimbursementNotice::where('user_id', $dualRole->id)->pluck('event')->all());
+        $this->assertSame(['cc:submitted'], ReimbursementNotice::where('user_id', $accountant->id)->pluck('event')->all());
+        $this->assertSame(['cc:submitted', 'cc:node:0', 'cc:approved'], ReimbursementNotice::where('user_id', $additional->id)->orderBy('id')->pluck('event')->all());
+    }
+
+    public function test_finance_cc_is_resolved_per_version_and_skips_unavailable_and_restricted_accounts(): void
+    {
+        $finance = Role::firstOrCreate(['name' => 'finance'], ['label' => '财务']);
+        $operator = $this->person();
+        $operator->roles()->attach(Role::firstOrCreate(['name' => 'timebook_operator'], ['label' => '计工']));
+        $deleted = $this->person();
+        $old = $this->person();
+        $new = $this->person();
+        $finance->users()->attach([$operator->id, $deleted->id, $old->id]);
+        $deleted->delete();
+        $input = $this->input();
+        $first = $this->submit($input);
+        $this->assertSame([$old->id], array_column($first['flow']['finance_cc'], 'id'));
+        $this->decision($this->reviewer, $first, 'reject', note: '补充材料')->assertOk();
+        $this->assertSame(['cc:submitted'], ReimbursementNotice::where('user_id', $old->id)->pluck('event')->all());
+        $finance->users()->sync([$operator->id, $deleted->id, $new->id]);
+        $this->assertSame($first['flow'], $this->submit($input)['flow']);
+        $next = $this->submit([...$input, 'submission_key' => (string) Str::uuid(), 'reimbursement_id' => $first['reimbursement_id'], 'expected_version' => 1]);
+        $this->assertSame([$new->id], array_column($next['flow']['finance_cc'], 'id'));
+        $this->actingAs($old)->getJson($first['url'])->assertOk();
+        $this->getJson($next['url'])->assertForbidden();
+        $this->actingAs($new)->getJson($next['url'])->assertOk();
+        $this->getJson($first['url'])->assertForbidden();
+        $finance->users()->detach($new->id);
+        $this->assertSame([], $this->submit($this->input())['flow']['finance_cc']);
+        $this->assertSame(0, ReimbursementNotice::whereIn('user_id', [$operator->id, $deleted->id])->count());
     }
 
     public function test_cashier_reads_all_and_receives_only_final_approval_notice(): void
@@ -381,6 +448,33 @@ class ReimbursementTest extends TestCase
         $this->actingAs($this->admin->fresh())->getJson('/reimbursements/approvals')->assertForbidden();
     }
 
+    public function test_completed_approvals_only_list_assigned_final_versions_even_after_resubmission(): void
+    {
+        $this->admin->roles()->attach(Role::firstOrCreate(['name' => 'admin'], ['label' => '管理员']));
+        $this->flow([[$this->admin->id]]);
+        $input = $this->input();
+        $old = $this->submit($input);
+        $this->decision($this->admin, $old, 'reject', note: '补票')->assertOk();
+        $next = $this->submit([...$input, 'submission_key' => (string) Str::uuid(), 'reimbursement_id' => $old['reimbursement_id'], 'expected_version' => 1]);
+        $this->decision($this->admin, $next)->assertOk();
+        $withdrawn = $this->submit($this->input());
+        $this->postJson($withdrawn['url'].'/withdraw')->assertOk();
+        $pending = $this->submit($this->input());
+        $this->flow([[$this->reviewer->id]]);
+        $other = $this->submit([...$this->input(), 'cc' => [$this->admin->id]]);
+        $this->decision($this->reviewer, $other)->assertOk();
+
+        $url = '/reimbursements/approvals?scope=completed';
+        $this->getJson($url)->assertForbidden();
+        $this->actingAs($this->admin)->getJson($url)->assertOk()->assertJsonPath('records.total', 2)
+            ->assertJsonPath('records.data.0.id', $next['id'])->assertJsonPath('records.data.0.can_decide', false)
+            ->assertJsonPath('records.data.1.id', $old['id'])->assertJsonPath('records.data.1.decisions.0.note', '补票');
+        $this->getJson($url.'&page=2')->assertJsonPath('records.total', 2)->assertJsonCount(0, 'records.data');
+        $this->getJson('/reimbursements/approvals')->assertJsonPath('records.total', 1)->assertJsonPath('records.data.0.id', $pending['id']);
+        $this->get($old['items'][0]['attachments'][0]['preview_url'])->assertOk();
+        $this->decision($this->admin, $old)->assertConflict();
+    }
+
     public function test_invoice_recognition_is_owner_scoped_cached_and_does_not_submit(): void
     {
         $input = $this->input();
@@ -552,20 +646,62 @@ class ReimbursementTest extends TestCase
         $record = $this->submit($input);
         $url = $record['url'].'/withdraw';
         $this->assertTrue($record['can_withdraw']);
+        $this->get('/reimbursements?scope=mine')->assertInertia(fn ($page) => $page
+            ->where('records.data.0.can_withdraw', true)->where('filters.workspace', 'application'));
         $this->actingAs($this->reviewer)->postJson($url)->assertForbidden();
+        $this->assertDatabaseCount('reimbursement_drafts', 0);
         $this->decision($this->reviewer, $record)->assertOk();
-        $this->actingAs($this->owner)->postJson($url)->assertOk()
+        $this->actingAs($this->owner)->get($record['url'])->assertInertia(fn ($page) => $page
+            ->where('approval_ui', false)->where('record.can_withdraw', true)->where('record.can_decide', false));
+        $this->postJson($url)->assertOk()
             ->assertJsonPath('record.status', 'withdrawn')->assertJsonPath('record.can_resubmit', true)
             ->assertJsonPath('record.can_withdraw', false)->assertJsonPath('record.decisions.0.decision', 'approve')
             ->assertJsonPath('record.items.0.attachments.0.id', $input['items'][0]['attachments'][0]);
         $this->postJson($url)->assertOk();
+        $this->get('/reimbursements/create?version='.$record['id'])->assertInertia(fn ($page) => $page
+            ->where('source.status', 'withdrawn')->where('source.can_resubmit', true));
         $this->decision($this->admin, $record, node: 1)->assertConflict();
         $this->assertDatabaseMissing('reimbursement_notices', ['version_id' => $record['id'], 'delivery_status' => 'pending']);
         $next = $this->submit([...$input, 'submission_key' => (string) Str::uuid(), 'reimbursement_id' => $record['reimbursement_id'], 'expected_version' => 1]);
         $this->assertSame(2, $next['number']);
         $this->assertSame(0, $next['node_index']);
         $this->assertSame([], $next['decisions']);
+        $this->assertSame(0, ReimbursementDraft::whereNull('version_id')->count());
         $this->postJson($url)->assertConflict();
+    }
+
+    public function test_withdrawal_creates_one_private_editable_draft_and_reuses_original_files(): void
+    {
+        $input = [...$this->input(), 'cc' => [$this->admin->id]];
+        $input['items'][0]['invoice_date'] = '2026-11-02';
+        $record = $this->submit($input);
+        $url = $record['url'].'/withdraw';
+        $id = $this->postJson($url)->assertOk()->json('record.withdrawal_draft_id');
+        $this->assertNotNull($id);
+        $this->getJson('/reimbursements/drafts')->assertJsonPath('records.total', 1)->assertJsonPath('records.data.0.id', $id);
+        $draft = $this->getJson('/reimbursements/drafts/'.$id)->assertOk()->assertJsonPath('draft.source_version_id', $record['id'])
+            ->assertJsonPath('draft.payload.items.0.invoice_date', '2026-11-02')->assertJsonPath('draft.payload.cc', $input['cc'])->json('draft');
+        $file = $draft['payload']['items'][0]['attachments'][0];
+        $this->assertSame($input['items'][0]['attachments'][0], $file['id']);
+        $this->get($file['url'])->assertOk();
+        $this->get('/reimbursements/create?draft='.$id)->assertInertia(fn ($page) => $page
+            ->where('draft.source_status', 'withdrawn')->where('draft.id', $id));
+        $this->actingAs($this->admin)->getJson($record['url'])->assertJsonMissingPath('record.withdrawal_draft_id');
+        $this->getJson($draft['url'])->assertForbidden();
+        $this->get($file['url'])->assertForbidden();
+        $payload = ReimbursementDraft::findOrFail($id)->payload;
+        $payload['note'] = '更正说明';
+        $this->actingAs($this->owner)->putJson($draft['url'], ['revision' => 1, 'payload' => $payload])->assertOk();
+        $this->postJson($url)->assertJsonPath('record.withdrawal_draft_id', $id);
+        $this->get('/reimbursements/create?version='.$record['id'])->assertInertia(fn ($page) => $page
+            ->where('draft.id', $id)->where('draft.revision', 2)->where('draft.payload.note', '更正说明'));
+        $next = [...$payload, 'submission_key' => (string) Str::uuid()];
+        $this->postJson('/reimbursements', $next)->assertConflict();
+        $this->postJson('/reimbursements', [...$next, 'draft_id' => $id, 'draft_revision' => 2])
+            ->assertCreated()->assertJsonPath('record.number', 2)->assertJsonPath('record.note', '更正说明');
+        $this->getJson('/reimbursements/drafts')->assertJsonPath('records.total', 0);
+        $this->assertDatabaseCount('reimbursement_drafts', 1);
+        $this->getJson($record['url'])->assertJsonPath('record.note', $input['note'])->assertJsonPath('record.status', 'withdrawn');
     }
 
     public function test_owner_cannot_withdraw_a_completed_approval_or_rejection(): void
@@ -574,6 +710,7 @@ class ReimbursementTest extends TestCase
             $record = $this->submit($this->input());
             $this->decision($this->reviewer, $record, $decision, note: '已核对')->assertOk();
             $this->actingAs($this->owner)->postJson($record['url'].'/withdraw')->assertConflict();
+            $this->assertDatabaseCount('reimbursement_drafts', 0);
         }
     }
 

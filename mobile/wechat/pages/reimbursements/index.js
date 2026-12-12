@@ -7,18 +7,18 @@ function manualReviewCount(draft){
  );
  return Math.max(draft.manual_review_count||0,incomplete.length);
 }
-Page({data:{approval:false,total:0,scope:'mine',status:'',type:'',rows:[],page:1,last:1,loading:false,deleting:'',error:'',canSubmit:false,batchEnabled:false,batches:[],batchPage:1,batchLast:1,statusLabels:['全部状态','审批中','审批通过','已驳回','已撤回'],types:['全部类型','差旅交通','客户招待','办公采购','其他'],statusIndex:0,typeIndex:0},
- onLoad(q={}){this.setData({approval:q.approval==='1'});if(q.status==='pending')this.setData({status:'pending',statusIndex:1});if(q.scope==='drafts')this.setData({scope:'drafts'});u.attach(this,{rows:[],total:0,canSubmit:false});},onUnload(){clearTimeout(this.batchTimer);this.visible=false;u.unload.call(this);},onHide(){this.visible=false;clearTimeout(this.batchTimer);},onShow(){this.visible=true;if(u.requireLogin(this.data.approval?'approval':this.data.scope==='drafts'?'drafts':'result'))this.refresh();},
+Page({data:{approval:false,completed:false,total:0,scope:'mine',status:'',type:'',rows:[],page:1,last:1,loading:false,deleting:'',error:'',canSubmit:false,batchEnabled:false,batches:[],batchPage:1,batchLast:1,statusLabels:['全部状态','审批中','审批通过','已驳回','已撤回'],types:['全部类型','差旅交通','客户招待','办公采购','其他'],statusIndex:0,typeIndex:0},
+ onLoad(q={}){this.setData({approval:q.approval==='1'});if(q.status==='pending')this.setData({status:'pending',statusIndex:1});if(!this.data.approval && q.scope==='drafts')this.setData({scope:'drafts'});u.attach(this,{rows:[],total:0,canSubmit:false});},onUnload(){clearTimeout(this.batchTimer);this.visible=false;u.unload.call(this);},onHide(){this.visible=false;clearTimeout(this.batchTimer);},onShow(){this.visible=true;if(u.requireLogin(this.data.approval?'approval':this.data.scope==='drafts'?'drafts':'result'))this.refresh();},
  refresh(){
   clearTimeout(this.batchTimer);
-  if(this.data.approval)this.setData({rows:[],total:0});
+  if(this.data.approval)this.setData({rows:[],total:0,last:1});
   const scope=this.data.scope;
   return u.run(this,async()=>{
    const sequence=this.sequence;
    if(this.data.approval){
     await api.session();
     if(!oa.isAdmin())throw Error('当前账号无权审批');
-    const r=await api.request('/reimbursements/approvals?'+api.query({page:this.data.page}));
+    const r=await api.request('/reimbursements/approvals?'+api.query({page:this.data.page,...(this.data.completed?{scope:'completed'}:{})}));
     return {rows:r.records.data.map(oa.display),total:r.records.total,last:r.records.last_page,canSubmit:false};
    }
    const isDrafts=scope==='drafts';
@@ -52,6 +52,12 @@ Page({data:{approval:false,total:0,scope:'mine',status:'',type:'',rows:[],page:1
     typeLabels:['全部类型',...o.types.map(t=>t==='差旅交通'?'差旅交通费':t)],rows,last:r.records.last_page,canSubmit:o.capabilities.submit};
   });
  },
+ approvalTab(e){
+  const completed=e.currentTarget.dataset.tab==='completed';
+  if(!this.data.approval || this.data.completed===completed)return;
+  this.setData({completed,page:1});
+  return this.refresh();
+ },
  scope(e){this.setData({scope:e.currentTarget.dataset.scope,page:1});this.refresh();},filter(e){const key=e.currentTarget.dataset.key,index=Number(e.detail.value);this.setData(key==='status'?{status:['','pending','approved','rejected','withdrawn'][index],statusIndex:index,page:1}:{type:index?this.data.types[index]:'',typeIndex:index,page:1});this.refresh();},
  previous(){if(this.data.page>1){this.setData({page:this.data.page-1});this.refresh();}},next(){if(this.data.page<this.data.last){this.setData({page:this.data.page+1});this.refresh();}},
  async deleteDraft(e){
@@ -68,5 +74,5 @@ Page({data:{approval:false,total:0,scope:'mine',status:'',type:'',rows:[],page:1
   }catch(error){if(epoch===api.epoch()&&this.visible)this.setData({error:error.message||'删除失败，请重试'});}
   finally{this.setData({deleting:''});}
  },
- open(e){u.navigate((this.data.scope==='drafts'?'/pages/reimbursements/form?draft=':'/pages/reimbursements/detail?id=')+e.currentTarget.dataset.id+(this.data.approval?'&approval=1':''));},batch(e){u.navigate('/pages/reimbursements/batch'+(e.currentTarget.dataset.id?'?id='+e.currentTarget.dataset.id:''));},create(){u.navigate('/pages/reimbursements/form');},notices(){u.navigate('/pages/reimbursements/notices');}
+ open(e){u.navigate((this.data.scope==='drafts'?'/pages/reimbursements/form?draft=':'/pages/reimbursements/detail?id=')+e.currentTarget.dataset.id+(this.data.approval?'&approval=1':'')+(this.data.completed?'&completed=1':''));},batch(e){u.navigate('/pages/reimbursements/batch'+(e.currentTarget.dataset.id?'?id='+e.currentTarget.dataset.id:''));},create(){u.navigate('/pages/reimbursements/form');},notices(){u.navigate('/pages/reimbursements/notices');}
 });

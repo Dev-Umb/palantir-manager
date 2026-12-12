@@ -26,7 +26,7 @@ use Illuminate\Validation\ValidationException;
 
 class ReimbursementService
 {
-    public function __construct(private ReimbursementBatchService $batches) {}
+    public function __construct(private ReimbursementBatchService $batches, private ReimbursementDraftService $drafts) {}
 
     public function visible(User $user): Builder
     {
@@ -41,14 +41,24 @@ class ReimbursementService
 
     public function actionableApprovals(User $actor): LazyCollection
     {
-        $candidates = $this->visible($actor)->where('status', 'pending')
+        $candidates = $this->assignedApprovals($actor)->where('status', 'pending')
             ->whereExists(fn ($q) => $q->selectRaw('1')->from('reimbursements')
                 ->whereColumn('reimbursements.id', 'reimbursement_versions.reimbursement_id')
-                ->whereColumn('latest_version', 'reimbursement_versions.number'))
-            ->whereExists(fn ($q) => $q->selectRaw('1')->from('reimbursement_access')
-                ->whereColumn('version_id', 'reimbursement_versions.id')->where('user_id', $actor->id)->where('kind', 'approver'));
+                ->whereColumn('latest_version', 'reimbursement_versions.number'));
 
         return $candidates->orderByDesc('id')->lazy(100)->filter(fn ($version) => $this->canDecide($actor, $version));
+    }
+
+    private function assignedApprovals(User $actor): Builder
+    {
+        return $this->visible($actor)->whereExists(fn ($q) => $q->selectRaw('1')->from('reimbursement_access')
+            ->whereColumn('version_id', 'reimbursement_versions.id')->where('user_id', $actor->id)->where('kind', 'approver'));
+    }
+
+    public function completedApprovals(User $actor, int $page): LengthAwarePaginator
+    {
+        return $this->assignedApprovals($actor)->whereIn('status', ['approved', 'rejected'])
+            ->latest('updated_at')->latest('id')->paginate(20, page: $page)->withQueryString();
     }
 
     public function pendingApprovals(User $actor, int $page): LengthAwarePaginator
@@ -80,6 +90,14 @@ class ReimbursementService
         }
 
         return $users->map(fn (User $user) => ['id' => $user->id, 'name' => $user->name])->all();
+    }
+
+    /** @return list<array{id: int, name: string}> */
+    public function financeCc(): array
+    {
+        return User::whereHas('roles', fn (Builder $query) => $query->where('name', 'finance'))
+            ->whereDoesntHave('roles', fn (Builder $query) => $query->whereIn('name', ['cashier', 'timebook_operator']))
+            ->orderBy('id')->get(['id', 'name'])->toArray();
     }
 
     public function flowSnapshot(array $definition): array
@@ -120,7 +138,7 @@ class ReimbursementService
             $draft = null;
             if (! empty($data['draft_id'])) {
                 $draft = ReimbursementDraft::lockForUpdate()->findOrFail($data['draft_id']);
-                app(ReimbursementDraftService::class)->authorize($actor, $draft);
+                $this->drafts->authorize($actor, $draft);
                 abort_unless($draft->version_id === null && $draft->revision === (int) $data['draft_revision'], 409, '草稿已更新或已提交，请重新打开。');
                 abort_unless(($draft->payload['reimbursement_id'] ?? null) === ($data['reimbursement_id'] ?? null) && ($draft->payload['expected_version'] ?? null) === ($data['expected_version'] ?? null), 409);
             }
@@ -129,13 +147,22 @@ class ReimbursementService
                 throw ValidationException::withMessages(['draft_id' => '请从批量报销草稿提交。']);
             }
             $request = null;
+            $withdrawalDraft = null;
             if (! empty($data['reimbursement_id'])) {
                 $request = Reimbursement::lockForUpdate()->findOrFail($data['reimbursement_id']);
                 abort_unless($request->user_id === $actor->id, 403);
                 $previous = ReimbursementVersion::where('reimbursement_id', $request->id)->where('number', $request->latest_version)->firstOrFail();
                 abort_unless(in_array($previous->status, ['rejected', 'withdrawn'], true) && $previous->number === (int) $data['expected_version'], 409, '仅当前已驳回或已撤回的申请可修改重提。');
+                if ($previous->status === 'withdrawn') {
+                    $withdrawalDraft = $this->drafts->withdrawalDraft($previous);
+                    if ($withdrawalDraft?->id === $draft?->id) {
+                        $withdrawalDraft = null;
+                    }
+                    abort_if($withdrawalDraft && $withdrawalDraft->revision > 1, 409, '撤回后的草稿已修改，请从我的草稿继续。');
+                }
             }
             $flow = $this->flowSnapshot(ReimbursementWorkflow::findOrFail(1)->definition);
+            $flow['finance_cc'] = $this->financeCc();
             $cc = $this->participants($data['cc']);
             $items = [];
             $allIds = [];
@@ -160,7 +187,9 @@ class ReimbursementService
                     $batchFile = ReimbursementBatchFile::where('upload_id', $upload->id)->first();
                     if ($batchFile) {
                         $manuallyReviewedOriginal = $batchFile->status === 'failed'
-                            && $batchFile->draft_id === $draft?->id && $draft?->batch_id && $upload->evidence_status === 'reviewed';
+                            && $upload->evidence_status === 'reviewed'
+                            && (($batchFile->draft_id === $draft?->id && $draft?->batch_id)
+                                || ($request && $previous->status === 'withdrawn' && $upload->reimbursement_id === $request->id && $batchFile->reviewed));
                         abort_unless(($batchFile->status === 'recognized' || $manuallyReviewedOriginal) && ($batchFile->reviewed || ($draft?->batch_id && ($data['batch_review_confirmed'] ?? false))), 422, '请在小程序草稿中核对批量发票后提交。');
                         $batchFile->update(['reviewed' => true]);
                     }
@@ -194,6 +223,7 @@ class ReimbursementService
             ]);
             ReimbursementUpload::whereIn('id', $allIds)->update(['reimbursement_id' => $request->id]);
             $draft?->update(['version_id' => $version->id]);
+            $withdrawalDraft?->update(['version_id' => $version->id]);
             if ($draft?->batch_id !== null) {
                 $this->batches->syncStatus(ReimbursementBatch::findOrFail($draft->batch_id));
             }
@@ -243,6 +273,7 @@ class ReimbursementService
             }
             abort_unless($version->status === 'pending', 409, '审批已结束，无法撤回。');
             $version->update(['status' => 'withdrawn']);
+            $this->drafts->fromWithdrawal($version);
             ReimbursementNotice::where('version_id', $version->id)->whereIn('delivery_status', ['pending', 'retry'])
                 ->update(['delivery_status' => 'not_required']);
             $this->audit($actor, 'withdrawn', $version->id, ['node' => $version->node_index]);
@@ -324,6 +355,9 @@ class ReimbursementService
     private function notifyCc(ReimbursementVersion $version, string $event): void
     {
         $ids = in_array($event, $version->flow['triggers'], true) ? array_column($version->flow['cc'], 'id') : [];
+        if ($event === 'submitted') {
+            $ids = array_merge($ids, array_column($version->flow['finance_cc'] ?? [], 'id'));
+        }
         if (in_array($event, ['submitted', 'approved', 'rejected'], true)) {
             $ids = array_merge($ids, array_column($version->cc, 'id'));
         }
@@ -355,6 +389,9 @@ class ReimbursementService
         $currentOwner = $actor->id === $version->user_id && Reimbursement::find($version->reimbursement_id)?->latest_version === $version->number;
         $data['can_withdraw'] = $currentOwner && ! $actor->isCashier() && $version->status === 'pending';
         $data['can_resubmit'] = $actor->canDo('reimbursements.submit') && $currentOwner && in_array($version->status, ['rejected', 'withdrawn'], true);
+        if ($data['can_resubmit'] && $version->status === 'withdrawn') {
+            $data['withdrawal_draft_id'] = $this->drafts->withdrawalDraft($version)?->id;
+        }
         $data['url'] = route('reimbursements.show', $version, false);
         $data['zip_url'] = route('reimbursements.zip', $version, false);
         $data['versions'] = $this->visible($actor)->where('reimbursement_id', $version->reimbursement_id)->orderByDesc('number')->get(['id', 'number'])->map(fn ($v) => ['number' => $v->number, 'url' => route('reimbursements.show', $v, false)])->all();

@@ -91,22 +91,37 @@ class ReimbursementController extends Controller
             abort_if($row->batch_id !== null, 409, '批量识别草稿请在小程序继续核对。');
             $drafts->checkSource($request->user(), $row->payload);
             $draft = $drafts->present($row);
+            if ($draft['source_version_id']) {
+                $draft['source_status'] = ReimbursementVersion::whereKey($draft['source_version_id'])->value('status');
+            }
         } elseif (! empty($data['version'])) {
             $version = ReimbursementVersion::findOrFail($data['version']);
             $this->service->authorizeVersion($request->user(), $version);
             $source = $this->service->present($request->user(), $version);
             abort_unless($source['can_resubmit'], 409, '仅本人当前已驳回或已撤回的申请可修改重提。');
+            if (isset($source['withdrawal_draft_id'])) {
+                $draft = $drafts->present(ReimbursementDraft::findOrFail($source['withdrawal_draft_id']));
+            }
         }
 
-        return Inertia::render('Reimbursements/Form', ['draft' => $draft, 'source' => $source, ...$this->options($request)->getData(true)]);
+        return Inertia::render('Reimbursements/Form', [
+            'draft' => $draft, 'source' => $source, 'finance_cc' => $this->service->financeCc(),
+            ...$this->options($request)->getData(true),
+        ]);
     }
 
     public function approvals(Request $request): JsonResponse
     {
         abort_unless($request->user()->roles()->where('name', 'admin')->exists(), 403);
-        $data = $request->validate(['page' => ['sometimes', 'integer', 'min:1', 'max:100000']]);
-        $records = $this->service->pendingApprovals($request->user(), (int) ($data['page'] ?? 1))
-            ->through(fn ($version) => $this->service->present($request->user(), $version, withEvidenceTypes: false));
+        $data = $request->validate([
+            'page' => ['sometimes', 'integer', 'min:1', 'max:100000'],
+            'scope' => ['sometimes', Rule::in(['pending', 'completed'])],
+        ]);
+        $page = (int) ($data['page'] ?? 1);
+        $records = ($data['scope'] ?? 'pending') === 'completed'
+            ? $this->service->completedApprovals($request->user(), $page)
+            : $this->service->pendingApprovals($request->user(), $page);
+        $records->through(fn ($version) => $this->service->present($request->user(), $version, withEvidenceTypes: false));
 
         return response()->json(['records' => $records])->header('Cache-Control', 'no-store, private');
     }
