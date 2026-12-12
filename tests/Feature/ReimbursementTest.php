@@ -293,6 +293,9 @@ class ReimbursementTest extends TestCase
         $new = $this->person();
         $finance->users()->attach([$operator->id, $deleted->id, $old->id]);
         $deleted->delete();
+        $this->actingAs($this->owner)->getJson('/reimbursements/options')
+            ->assertJsonPath('finance_cc', [['id' => $old->id, 'name' => $old->name]])
+            ->assertJsonStructure(['users', 'types', 'capabilities']);
         $input = $this->input();
         $first = $this->submit($input);
         $this->assertSame([$old->id], array_column($first['flow']['finance_cc'], 'id'));
@@ -306,7 +309,9 @@ class ReimbursementTest extends TestCase
         $this->getJson($next['url'])->assertForbidden();
         $this->actingAs($new)->getJson($next['url'])->assertOk();
         $this->getJson($first['url'])->assertForbidden();
+        $this->actingAs($this->owner)->getJson('/reimbursements/options')->assertJsonPath('finance_cc.0.id', $new->id);
         $finance->users()->detach($new->id);
+        $this->getJson('/reimbursements/options')->assertJsonPath('finance_cc', []);
         $this->assertSame([], $this->submit($this->input())['flow']['finance_cc']);
         $this->assertSame(0, ReimbursementNotice::whereIn('user_id', [$operator->id, $deleted->id])->count());
     }

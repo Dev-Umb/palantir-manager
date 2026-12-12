@@ -31,6 +31,7 @@ function payloadOf(values) {
 export default function Form({ draft = null, source = null, types = [], users = [], finance_cc = [], categories = categoryLabels, voucher_labels = [], max_items = 500 }) {
     const [values, setValues] = useState(() => initialValues(draft, source, types));
     const batch = !!draft?.batch_id;
+    const financeIds = new Set(finance_cc.map(person => person.id));
     const [category, setCategory] = useState('');
     const [filter, setFilter] = useState('');
     const [page, setPage] = useState(0);
@@ -350,11 +351,16 @@ export default function Form({ draft = null, source = null, types = [], users = 
                     </div>
                 </section>
                 <section className="oa-panel"><h2>知会人员</h2>
-                    <p>提交时自动知会财务：{finance_cc.map(person => person.name).join('、') || '暂无可用财务账号'}</p>
+                    <h3>财务（提交时自动知会）</h3>
+                    {finance_cc.length ? <div className="oa-checks">
+                        {finance_cc.map(person => <label key={person.id}>
+                            <input type="checkbox" checked disabled />{person.name}
+                        </label>)}
+                    </div> : <p>暂无可用财务账号</p>}
                     <h3>追加知会人</h3>
-                    {values.cc.filter(id => !users.some(user => user.id === id)).map(id =>
+                    {values.cc.filter(id => !financeIds.has(id) && !users.some(user => user.id === id)).map(id =>
                         <label key={id}><input type="checkbox" checked onChange={() => change({ ...values, cc: values.cc.filter(value => value !== id) })} />知会人已失效（编号 {id}），请取消勾选</label>)}
-                    <div className="oa-checks">{users.map(user => <label key={user.id}><input type="checkbox" checked={values.cc.includes(user.id)} onChange={e => change({ ...values, cc: e.target.checked ? [...values.cc, user.id] : values.cc.filter(id => id !== user.id) })} />{user.name}</label>)}</div>
+                    <div className="oa-checks">{users.filter(user => !financeIds.has(user.id)).map(user => <label key={user.id}><input type="checkbox" checked={values.cc.includes(user.id)} onChange={e => change({ ...values, cc: e.target.checked ? [...values.cc, user.id] : values.cc.filter(id => id !== user.id) })} />{user.name}</label>)}</div>
                 </section>
             </fieldset>
             <footer className="oa-panel oa-form-footer">

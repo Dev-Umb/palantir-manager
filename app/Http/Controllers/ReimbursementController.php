@@ -113,7 +113,7 @@ class ReimbursementController extends Controller
         }
 
         return Inertia::render('Reimbursements/Form', [
-            'draft' => $draft, 'source' => $source, 'finance_cc' => $this->service->financeCc(),
+            'draft' => $draft, 'source' => $source,
             'categories' => config('reimbursements.categories'),
             'voucher_labels' => config('reimbursements.voucher_labels'),
             'max_items' => config('reimbursements.max_items'),
@@ -177,7 +177,15 @@ class ReimbursementController extends Controller
 
     public function options(Request $request): JsonResponse
     {
-        return response()->json(['users' => User::whereDoesntHave('roles', fn ($q) => $q->where('name', 'timebook_operator'))->orderBy('name')->get(['id', 'name']), 'types' => config('reimbursements.types'), 'draft_notice_template' => config('wechat.notify.enabled') ? config('wechat.notify.templates.reimbursement_result.id') : null, 'batch_enabled' => (bool) config('reimbursements.batch_enabled'), 'wechat_template' => config('wechat.notify.templates.reimbursement_result.id'), ...$this->capabilities($request)]);
+        return response()->json([
+            'finance_cc' => $request->user()->canDo('reimbursements.submit') ? $this->service->financeCc() : [],
+            'users' => User::whereDoesntHave('roles', fn ($q) => $q->where('name', 'timebook_operator'))->orderBy('name')->get(['id', 'name']),
+            'types' => config('reimbursements.types'),
+            'draft_notice_template' => config('wechat.notify.enabled') ? config('wechat.notify.templates.reimbursement_result.id') : null,
+            'batch_enabled' => (bool) config('reimbursements.batch_enabled'),
+            'wechat_template' => config('wechat.notify.templates.reimbursement_result.id'),
+            ...$this->capabilities($request),
+        ]);
     }
 
     public function show(Request $request, ReimbursementVersion $version): JsonResponse|Response
