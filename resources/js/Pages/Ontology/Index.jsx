@@ -34,7 +34,7 @@ const ContractGroups = lazy(() => import('../../Components/ContractGroups'));
 const ObjectGrid = lazy(() => import('../../Components/ObjectGrid'));
 export const PAGE_SIZE_OPTIONS = Array.from({ length: 10 }, (_, index) => (index + 1) * 10);
 
-export default function Index({ objects = [], contactObject = null, currentObject, records, contractGroups = null, subtotal = null, can, relationOptions, selectedRecordId, selectedRecord: selectedRecordProp = null, businessUsers = [] }) {
+export default function Index({ creationFields = null, uploadTargets = [], objects = [], contactObject = null, currentObject, records, contractGroups = null, subtotal = null, can, relationOptions, selectedRecordId, selectedRecord: selectedRecordProp = null, businessUsers = [] }) {
     const { auth } = usePage().props;
     const params = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search);
     const mode = params.get('mode');
@@ -55,9 +55,10 @@ export default function Index({ objects = [], contactObject = null, currentObjec
         ),
         [columnOrder, currentObject.fields, currentObject.key, hasFixedColumnOrder],
     );
+    const createFields = creationFields ?? orderedFields;
     const createForm = useForm(currentObject.key === 'project'
-        ? { payload: defaults(currentObject.fields, params), contracts: [], deleted_contract_ids: [] }
-        : { payload: defaults(currentObject.fields, params) });
+        ? { payload: defaults(createFields, params), contracts: [], deleted_contract_ids: [] }
+        : { payload: defaults(createFields, params) });
     const createSubmittingRef = useRef(false);
     const createCheckingCustomerRef = useRef(false);
     const [createCheckingCustomer, setCreateCheckingCustomer] = useState(false);
@@ -116,7 +117,9 @@ export default function Index({ objects = [], contactObject = null, currentObjec
         }
 
         createSubmittingRef.current = true;
-        createForm.transform((data) => projectSubmissionData(withCustomerProfile(data, profile, overwriteConfirmed)));
+        createForm.transform((data) => can.upload_contracts_only
+            ? { payload: data.payload, ...(data.contracts.length ? { contracts: data.contracts } : {}) }
+            : projectSubmissionData(withCustomerProfile(data, profile, overwriteConfirmed)));
         createForm.post(`/objects/${currentObject.id}`, {
             preserveScroll: true,
             forceFormData: currentObject.key === 'project',
@@ -246,7 +249,8 @@ export default function Index({ objects = [], contactObject = null, currentObjec
                     <form onSubmit={create}>
                         <RecordForm
                             objectKey={currentObject.key}
-                            fields={orderedFields}
+                            fields={createFields}
+                            uploadOnly={can.upload_contracts_only}
                             payload={createForm.data.payload}
                             setPayload={(payload) => createForm.setData('payload', payload)}
                             processing={createForm.processing || createCheckingCustomer}
@@ -276,6 +280,9 @@ export default function Index({ objects = [], contactObject = null, currentObjec
             )}
             {(mode === 'detail' || (mode === 'edit' && selectedRecord?.can_update === false)) && selectedRecord && (
                 <Modal title={`${selectedRecord.code} · 详情`} closeHref={closeHref}>
+                    {can.upload_contracts_only && selectedRecord.can_update !== false && (
+                        <ContractUpload key={selectedRecord.id} project={selectedRecord} targets={uploadTargets} />
+                    )}
                     <RecordDetail object={currentObject} record={selectedRecord} fields={orderedFields} relationOptions={relationOptions} contactCan={contactCan} onContactDetail={openContactDetail} onContactCreate={openContactCreate} can={can} />
                 </Modal>
             )}
@@ -742,7 +749,86 @@ function Modal({ title, closeHref, children }) {
     );
 }
 
-function RecordForm({ objectKey, record = null, fields, payload, setPayload, processing, errors, submitLabel, relationOptions, recordDisplay = {}, canManageCustomers = false, canManageContracts = false, contracts = [], setContracts = () => {}, deletedContractIds = [], setDeletedContractIds = () => {} }) {
+function ContractFileFields({ onChange, existing = false, required = false }) {
+    const [status, setStatus] = useState('未签署');
+    const [files, setFiles] = useState([]);
+
+    function change(nextStatus, nextFiles) {
+        setStatus(nextStatus);
+        setFiles(nextFiles);
+        onChange?.(nextFiles.length ? [{ status: nextStatus, contract_attachments: nextFiles }] : []);
+    }
+
+    return (
+        <>
+            {!existing && <label><span>新合同状态</span>
+                <select name="status" value={status} onChange={(event) => change(event.target.value, files)}>
+                    <option>未签署</option>
+                    <option>已签署</option>
+                </select>
+            </label>}
+            <label className="wide"><span>合同附件（PDF、JPG、PNG，每份最多 100 MB）</span>
+                <input aria-label="选择合同附件" type="file" name="file" accept=".pdf,.jpg,.jpeg,.png" required={required} multiple={!!onChange}
+                    onChange={(event) => change(status, Array.from(event.target.files || []))} />
+            </label>
+        </>
+    );
+}
+
+function ContractUpload({ project, targets }) {
+    const [target, setTarget] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [message, setMessage] = useState('');
+    const [uploadCount, setUploadCount] = useState(0);
+
+    async function upload(event) {
+        event.preventDefault();
+        if (busy) return;
+        const form = event.currentTarget;
+        const body = new FormData(form);
+        setBusy(true);
+        setMessage('');
+        try {
+            const response = await fetch(`/projects/${project.id}/contract-uploads`, {
+                method: 'POST',
+                headers: { Accept: 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '' },
+                body,
+            });
+            const result = await response.json();
+            if (!response.ok || !result.saved) {
+                setMessage(Object.values(result.errors || {}).flat()[0] || result.message || '上传失败，请核对文件。');
+                return;
+            }
+            form.reset();
+            setUploadCount((count) => count + 1);
+            setTarget('');
+            setMessage('合同附件已上传。');
+            router.reload();
+        } catch {
+            setMessage('未能确认上传结果，请刷新核对后再操作。');
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    return (
+        <form className="form-grid" onSubmit={upload}>
+            <label><span>上传至</span>
+                <select name="contract_id" value={target} onChange={(event) => setTarget(event.target.value)}>
+                    <option value="">新增合同</option>
+                    {targets.map(({ id, code }) => <option key={id} value={id}>追加至 {code}</option>)}
+                </select>
+            </label>
+            <ContractFileFields key={uploadCount} existing={!!target} required />
+            <div className="form-actions">
+                <span role="status">{message}</span>
+                <button type="submit" disabled={busy}>{busy ? '正在上传…' : '上传合同'}</button>
+            </div>
+        </form>
+    );
+}
+
+function RecordForm({ uploadOnly = false, objectKey, record = null, fields, payload, setPayload, processing, errors, submitLabel, relationOptions, recordDisplay = {}, canManageCustomers = false, canManageContracts = false, contracts = [], setContracts = () => {}, deletedContractIds = [], setDeletedContractIds = () => {} }) {
     const itemFields = fields.filter((field) => field.scope === 'item');
     const customerProfileFieldKeys = new Set(['customer_id', 'customer_contact_ids', 'customer_address', 'customer_level', 'customer_nature']);
     const formFields = objectKey === 'customer'
@@ -809,6 +895,7 @@ function RecordForm({ objectKey, record = null, fields, payload, setPayload, pro
                     contactOptions={scopedOptions.customer_contact_ids || {}}
                 />
             )}
+            {uploadOnly && <ContractFileFields onChange={setContracts} />}
             {objectKey === 'project' && canManageContracts && (
                 <ProjectContractEditor
                     contracts={contracts}

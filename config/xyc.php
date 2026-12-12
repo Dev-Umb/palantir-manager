@@ -33,6 +33,7 @@ return [
         ['name' => 'procurement', 'label' => '采购', 'description' => '保留采购角色身份；业务权限由现行授权管理。', 'locked' => false],
         ['name' => 'production_manager', 'label' => '生产负责人', 'description' => '保留生产负责人角色身份；业务权限由现行授权管理。', 'locked' => false],
         ['name' => 'production', 'label' => '生产', 'description' => '保留生产角色身份；业务权限由现行授权管理。', 'locked' => false],
+        ['name' => 'finance_intake', 'label' => '财务录入补充', 'description' => '配合财务角色新增客户、项目和上传合同。', 'locked' => false],
         ['name' => 'finance', 'label' => '财务', 'description' => '项目财务台账、开票和回款。', 'locked' => false],
         ['name' => 'tender', 'label' => '招投标', 'description' => '维护招投标信息并参与客户前期对接。', 'locked' => false],
     ],
@@ -85,6 +86,7 @@ return [
         'procurement' => ['dashboard.view', 'ai.harness.view'],
         'production_manager' => ['dashboard.view', 'ai.harness.view'],
         'production' => ['dashboard.view', 'ai.harness.view'],
+        'finance_intake' => ['object.customer.create'],
         'finance' => ['dashboard.view', 'ai.harness.view'],
         'tender' => [
             'dashboard.view',

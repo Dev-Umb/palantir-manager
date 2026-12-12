@@ -79,6 +79,28 @@ class BusinessWorkspace
         return in_array('finance', $this->roleNames($user), true);
     }
 
+    public function canEnterFinanceRecords(User $user): bool
+    {
+        return $this->isFinance($user) && in_array('finance_intake', $this->roleNames($user), true);
+    }
+
+    /** @return array<int, string> */
+    public function creationFieldKeys(BusinessObject $object, User $user): array
+    {
+        $keys = $this->writableFieldKeys($object, $user);
+        if (! $this->canEnterFinanceRecords($user)) {
+            return $keys;
+        }
+
+        $extra = match ($object->key) {
+            'customer' => ['name', 'address', 'level', 'customer_nature', 'remark'],
+            'project' => ['business_owner_user_id', 'customer_id', 'name', 'factory_subject', 'handover_date', 'weight', 'remark'],
+            default => [],
+        };
+
+        return array_values(array_unique([...$keys, ...array_intersect($extra, $this->editableMetadataKeys($object))]));
+    }
+
     public function isBusiness(User $user): bool
     {
         return in_array('business', $this->roleNames($user), true);
@@ -159,11 +181,14 @@ class BusinessWorkspace
     }
 
     /** @return array<int, array<string, mixed>> */
-    public function fieldsForUser(BusinessObject $object, User $user): array
+    public function fieldsForUser(BusinessObject $object, User $user, bool $creating = false): array
     {
-        $writable = array_flip($this->writableFieldKeys($object, $user));
+        $writable = array_flip($creating ? $this->creationFieldKeys($object, $user) : $this->writableFieldKeys($object, $user));
 
-        return collect($object->fields ?? [])->map(function (array $field) use ($writable, $object): array {
+        return collect($object->fields ?? [])->map(function (array $field) use ($writable, $object, $creating): array {
+            if ($creating && $object->key === 'project' && $field['key'] === 'business_owner_user_id') {
+                $field['required'] = true;
+            }
             $field['allow_year'] = $object->key === 'project' && $field['key'] === 'first_shipment_date';
             $intrinsicallyReadonly = ($field['readonly'] ?? false)
                 || in_array($field['type'] ?? null, ['readonly', 'lookup', 'derived'], true);
