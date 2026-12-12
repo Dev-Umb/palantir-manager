@@ -30,6 +30,7 @@ it('keeps information and actions expanded, only three sections collapsible and 
     expect(screen.getByRole('button', { name: '一键下载全部发票' })).toBeVisible();
 });
 it('requires rejection note, sends logged-in decision once and updates final status', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
     let finish; vi.stubGlobal('fetch', vi.fn(() => new Promise((r) => { finish = r; })));
     render(<Show approval_ui={true} record={record} />);
     fireEvent.click(screen.getByRole('button', { name: '打回给申请人' })); expect(fetch).not.toHaveBeenCalled();
@@ -136,6 +137,7 @@ it('ordinary applicants retain personal and CC views without OA controls', () =>
 it('shows cashier notices while preserving read-only OA links', () => {
     render(<Index records={{ data: [{ ...record, can_decide: false }], links: [] }} filters={{ workspace: 'approval', scope: 'all' }} capabilities={{ manage: true, submit: false, configure: false }} approval_ui notice_unread_count={2} />);
     expect(screen.getByRole('button', { name: '知会我的（2 未读）' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /待我审批|已完成审批/ })).toBeNull();
     expect(screen.getByRole('link', { name: /查看详情/ })).toBeVisible();
     expect(screen.queryByRole('link', { name: /发起报销/ })).toBeNull();
     expect(screen.queryByRole('link', { name: '流程配置' })).toBeNull();
@@ -156,6 +158,7 @@ it('keeps personal and OA scopes on one screen with distinct authorized actions'
 });
 
 it('returns with an opinion from above the files and displays all CC sources', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
     vi.stubGlobal('fetch', vi.fn(async () => response({ record: { ...record, status: 'rejected', can_decide: false } })));
     render(<Show approval_ui record={{ ...record, flow: { ...record.flow, finance_cc: [{ name: '财务甲' }], cc: [{ name: '固定甲' }] }, cc: [{ name: '追加乙' }] }} />);
     const button = screen.getByRole('button', { name: '打回给申请人' });
@@ -183,9 +186,8 @@ it('requires owner confirmation, handles a stale withdrawal and resumes the retu
     expect(fetch).not.toHaveBeenCalled();
     fireEvent.click(button);
     await screen.findByText('状态已变化，请刷新');
-    expect(screen.queryByText('继续编辑草稿')).toBeNull();
-    fireEvent.click(button);
-    expect(button).toBeDisabled();
+    expect(fetch).toHaveBeenCalledWith(owner.url, expect.objectContaining({ method: 'GET' }));
+    expect(fetch).toHaveBeenCalledTimes(2);
     expect(await screen.findByRole('link', { name: '继续编辑草稿' })).toHaveAttribute('href', '/reimbursements/create?draft=d1');
     expect(fetch).toHaveBeenCalledWith(record.url + '/withdraw', expect.objectContaining({ method: 'POST' }));
     expect(screen.queryByRole('button', { name: '撤回申请' })).toBeNull();
@@ -199,4 +201,91 @@ it('keeps cashier and non-current approver views read-only', () => {
     expect(screen.getByText(/仅当前审批人可打回/)).toBeVisible();
     expect(screen.queryByRole('button', { name: /同意|打回|撤回/ })).toBeNull();
     expect(screen.getByText('审批进度')).toBeVisible();
+});
+
+const recognizedDraft = {
+    id: 'd1', url: '/reimbursements/drafts/d1', revision: 7, batch_id: 'b1', unread: true, updated_at: '2026-11-10T08:00:00Z',
+    payload: { title: '油费草稿', type: '其他', items: [{
+        amount: '12.30', description: '加油', kind: 'payment', payment_date: '2026-11-08', evidence_source: { upload_id: 'a', candidate_id: '2-1' },
+        attachments: [{ id: 'a', name: '小票.png', url: '/private', evidence_status: 'attention' }],
+    }] },
+};
+
+it('opens recognized drafts for editing from both entries and keeps original details readable', () => {
+    const records = { data: [recognizedDraft], current_page: 1, total: 1 };
+    const { rerender } = render(<Drafts can_submit records={records} />);
+    expect(screen.getByText('未读')).toBeVisible();
+    expect(screen.getByText('1 笔待核对')).toBeVisible();
+    expect(screen.getByRole('link', { name: '查看草稿' })).toHaveAttribute('href', recognizedDraft.url);
+    expect(screen.getByRole('link', { name: '继续编辑' })).toHaveAttribute('href', '/reimbursements/create?draft=d1');
+    rerender(<Draft can_submit draft={recognizedDraft} />);
+    expect(screen.getByRole('link', { name: '继续编辑' })).toHaveAttribute('href', '/reimbursements/create?draft=d1');
+    expect(screen.getByText('支付日期：2026-11-08')).toBeVisible();
+    expect(screen.getByText('凭证来源：第 2 页 · 凭证 1')).toBeVisible();
+    expect(screen.getByRole('link', { name: '小票.png' })).toHaveAttribute('href', '/private');
+    rerender(<Draft draft={recognizedDraft} />);
+    expect(screen.queryByRole('link', { name: '继续编辑' })).toBeNull();
+    expect(screen.getByRole('link', { name: '小票.png' })).toBeVisible();
+    rerender(<Drafts records={records} />);
+    expect(screen.queryByRole('button', { name: '删除草稿' })).toBeNull();
+    expect(screen.getByRole('link', { name: '查看草稿' })).toBeVisible();
+});
+
+it('confirms a revision-aware draft deletion and keeps a stale row until reloaded', async () => {
+    vi.stubGlobal('confirm', vi.fn().mockReturnValueOnce(false).mockReturnValue(true));
+    vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ message: '草稿已在其他设备修改' }) })
+        .mockResolvedValueOnce(response({ deleted: true })));
+    render(<Drafts can_submit records={{ data: [recognizedDraft], total: 21, current_page: 2 }} />);
+    const button = screen.getByRole('button', { name: '删除草稿' });
+    fireEvent.click(button);
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(fetch).toHaveBeenCalledWith(recognizedDraft.url, expect.objectContaining({ method: 'DELETE', body: JSON.stringify({ revision: 7 }) }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('草稿已在其他设备修改');
+    expect(screen.getByText('油费草稿')).toBeVisible();
+    expect(router.get).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(router.get).toHaveBeenCalledWith('/reimbursements/drafts', { page: 1 }, expect.objectContaining({ replace: true })));
+});
+
+it('paginates actionable approvals and reads historical completed versions separately from the original filters', async () => {
+    const historical = { ...record, title: '上次申请', status: 'rejected', can_decide: false };
+    vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce(response({ records: { data: [record], total: 21, last_page: 2 } }))
+        .mockResolvedValueOnce(response({ records: { data: [{ ...record, title: '第二页申请' }], total: 21, last_page: 2 } }))
+        .mockResolvedValueOnce(response({ records: { data: [historical], total: 1, last_page: 1 } })));
+    render(<Index can_review approval_ui records={{ data: [], total: 0, current_page: 1 }} capabilities={{ manage: true }} filters={{ scope: 'mine', owner: '王五' }} />);
+    fireEvent.click(screen.getByRole('button', { name: '待我审批' }));
+    expect(await screen.findByRole('link', { name: /审批 \/ 打回/ })).toBeVisible();
+    expect(fetch.mock.calls[0][0]).toBe('/reimbursements/approvals?scope=pending&page=1');
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    expect(await screen.findByText('第二页申请')).toBeVisible();
+    expect(fetch.mock.calls[1][0]).toBe('/reimbursements/approvals?scope=pending&page=2');
+    fireEvent.click(screen.getByRole('button', { name: '已完成审批' }));
+    expect(await screen.findByText('上次申请')).toBeVisible();
+    expect(fetch.mock.calls[2][0]).toBe('/reimbursements/approvals?scope=completed&page=1');
+    expect(screen.queryByRole('link', { name: /审批 \/ 打回/ })).toBeNull();
+    expect(screen.getByRole('link', { name: /查看详情/ })).toHaveAttribute('href', historical.url);
+    fireEvent.click(screen.getByRole('button', { name: '我的报销' }));
+    expect(screen.getByLabelText('发起人')).toHaveValue('王五');
+    expect(router.get).toHaveBeenCalledWith('/reimbursements', { scope: 'mine', workspace: 'application', owner: '王五' });
+});
+
+it('confirms approval and refreshes changed permissions without repeating the decision', async () => {
+    vi.stubGlobal('confirm', vi.fn().mockReturnValueOnce(false).mockReturnValue(true));
+    vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce({ ok: false, status: 403, json: async () => ({ message: '审批权限已变化' }) })
+        .mockResolvedValueOnce(response({ record: { ...record, can_decide: false } })));
+    render(<Show approval_ui record={record} />);
+    expect(screen.getByLabelText('费用分类汇总')).toHaveTextContent('¥0.30');
+    const button = screen.getByRole('button', { name: '同意' });
+    fireEvent.click(button);
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.queryByRole('button', { name: '同意' })).toBeNull());
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenLastCalledWith(record.url, expect.objectContaining({ method: 'GET' }));
+    expect(screen.getByText('审批权限已变化')).toBeVisible();
+    expect(screen.getByRole('button', { name: '预览 发票.pdf' })).toBeVisible();
 });

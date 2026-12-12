@@ -182,15 +182,15 @@ class ReimbursementService
                         throw ValidationException::withMessages(["items.$index.attachments" => '发票不存在、重复使用或不属于此申请。']);
                     }
                     if (in_array($upload->evidence_status, ['queued', 'processing', 'attention', 'failed'], true)) {
-                        throw ValidationException::withMessages(["items.$index.attachments" => '请等待识别完成，并手工核对红点附件后提交。']);
+                        throw ValidationException::withMessages(["items.$index.attachments" => '请等待识别完成，并核对有异常的附件后再提交。']);
                     }
                     $batchFile = ReimbursementBatchFile::where('upload_id', $upload->id)->first();
                     if ($batchFile) {
                         $manuallyReviewedOriginal = $batchFile->status === 'failed'
                             && $upload->evidence_status === 'reviewed'
                             && (($batchFile->draft_id === $draft?->id && $draft?->batch_id)
-                                || ($request && $previous->status === 'withdrawn' && $upload->reimbursement_id === $request->id && $batchFile->reviewed));
-                        abort_unless(($batchFile->status === 'recognized' || $manuallyReviewedOriginal) && ($batchFile->reviewed || ($draft?->batch_id && ($data['batch_review_confirmed'] ?? false))), 422, '请在小程序草稿中核对批量发票后提交。');
+                                || ($request && $upload->reimbursement_id === $request->id && $batchFile->reviewed));
+                        abort_unless(($batchFile->status === 'recognized' || $manuallyReviewedOriginal) && ($batchFile->reviewed || ($draft?->batch_id && ($data['batch_review_confirmed'] ?? false))), 422, '请在草稿中核对批量报销凭证后再提交。');
                         $batchFile->update(['reviewed' => true]);
                     }
                     $stored = StoredAttachment::findOrFail($upload->stored_attachment_id);
