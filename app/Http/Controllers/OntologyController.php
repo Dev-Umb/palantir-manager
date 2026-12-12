@@ -139,6 +139,10 @@ class OntologyController extends Controller
                 'selectedItems' => [],
             ];
         }
+        $financeIntake = $this->workspace->canEnterFinanceRecords($request->user());
+        $uploadOnly = $financeIntake && $current->key === 'project'
+            && $can('object.project.update') && ! $this->workspace->isAdmin($request->user())
+            && ! $this->workspace->isBusiness($request->user());
         $currentForUser = $current->toArray();
         $currentForUser['fields'] = $currentFields;
 
@@ -153,6 +157,13 @@ class OntologyController extends Controller
                 ? $objects->firstWhere('key', 'customer_contact')?->only(['id', 'key', 'label'])
                 : null,
             'currentObject' => $currentForUser,
+            'creationFields' => $financeIntake && in_array($current->key, ['customer', 'project'], true)
+                ? $this->workspace->fieldsForUser($current, $request->user(), true)
+                : null,
+            'uploadTargets' => $uploadOnly && $selected && $this->projectVisibility->allowsProjectUpdate($request->user(), $selected)
+                ? ObjectRecord::whereRelation('businessObject', 'key', 'contract')
+                    ->where('payload->project_id', $selected->id)->orderBy('code')->get(['id', 'code'])
+                : [],
             'records' => $records->through(fn (ObjectRecord $record) => $this->formatRecordForObject(
                 $current,
                 $record,
@@ -174,6 +185,7 @@ class OntologyController extends Controller
                     && ($this->workspace->isAdmin($request->user()) || $this->workspace->isFinance($request->user())),
                 'manage_customers' => $current->key === 'project'
                     && ($this->workspace->isAdmin($request->user()) || $this->workspace->isBusiness($request->user())),
+                'upload_contracts_only' => $uploadOnly,
                 'manage_contracts' => $current->key === 'project'
                     && $can('object.contract.view')
                     && ($this->workspace->isAdmin($request->user()) || $this->workspace->isBusiness($request->user())),
@@ -302,7 +314,7 @@ class OntologyController extends Controller
         $customerProfile = $this->projectCustomerProfileData($request, $object);
         $payload = $this->applySystemPayload(
             $object,
-            $this->scopeWritablePayload($object, $this->validatePayload($request, $object), [], $request->user()),
+            Arr::only($this->validatePayload($request, $object), $this->workspace->creationFieldKeys($object, $request->user())),
             $request->user(),
         );
         if ($object->key === 'project') {
@@ -640,11 +652,20 @@ class OntologyController extends Controller
             return null;
         }
 
-        abort_unless(
-            $request->user()->canDo('object.contract.view')
-                && ($this->workspace->isAdmin($request->user()) || $this->workspace->isBusiness($request->user())),
-            403,
-        );
+        $user = $request->user();
+        $manage = $user->canDo('object.contract.view')
+            && ($this->workspace->isAdmin($user) || $this->workspace->isBusiness($user));
+        if (! $manage) {
+            abort_unless(! $project && $this->workspace->canEnterFinanceRecords($user)
+                && $user->canDo('object.project.update'), 403);
+            $request->validate([
+                'deleted_contract_ids' => ['prohibited'],
+                'contracts' => ['array', 'max:1'],
+                'contracts.*' => ['array:status,contract_attachments'],
+                'contracts.*.status' => ['required', 'in:未签署,已签署'],
+                'contracts.*.contract_attachments' => ['required', 'array', 'min:1'],
+            ]);
+        }
 
         return $this->projectContracts->validate($request, $project);
     }
@@ -1463,9 +1484,9 @@ class OntologyController extends Controller
         }
 
         return match ($object->key) {
-            'project' => $this->workspace->isAdmin($user) || $this->workspace->isBusiness($user),
+            'project' => $this->workspace->isAdmin($user) || $this->workspace->isBusiness($user) || $this->workspace->canEnterFinanceRecords($user),
             'contract' => false,
-            'customer' => $this->workspace->isAdmin($user) || $this->workspace->isBusiness($user) || $this->workspace->isTender($user),
+            'customer' => $this->workspace->isAdmin($user) || $this->workspace->isBusiness($user) || $this->workspace->isTender($user) || $this->workspace->canEnterFinanceRecords($user),
             'customer_contact' => $this->workspace->isAdmin($user) || $this->workspace->isBusiness($user),
             'tender' => $this->workspace->isAdmin($user) || $this->workspace->isTender($user),
             default => false,

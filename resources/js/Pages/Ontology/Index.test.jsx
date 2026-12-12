@@ -995,3 +995,49 @@ function renderPage(mode, selected = record) {
         />,
     );
 }
+
+describe('finance intake', () => {
+    const fields = [{ key: 'name', type: 'text', label: '项目名称', readonly: true }];
+    const props = {
+        currentObject: { id: 3, key: 'project', label: '项目', fields },
+        creationFields: [{ ...fields[0], readonly: false }],
+        can: { create: true, update: true, upload_contracts_only: true },
+        records: { data: [] },
+        relationOptions: {},
+    };
+
+    afterEach(() => {
+        cleanup();
+        vi.restoreAllMocks();
+    });
+
+    it('submits only new contract files and status with a new project', () => {
+        window.history.replaceState({}, '', '/objects/project?mode=create');
+        render(<Index {...props} />);
+        const dialog = within(screen.getByRole('dialog'));
+        fireEvent.change(dialog.getByLabelText('项目名称'), { target: { value: '测试项目' } });
+        const file = new File(['test'], '合同.pdf');
+        fireEvent.change(dialog.getByLabelText('选择合同附件'), { target: { files: [file] } });
+        fireEvent.change(dialog.getByLabelText('新合同状态'), { target: { value: '已签署' } });
+        fireEvent.click(dialog.getByRole('button', { name: '新建项目' }));
+        expect(inertia.post).toHaveBeenLastCalledWith('/objects/3', {
+            payload: { name: '测试项目' }, contracts: [{ status: '已签署', contract_attachments: [file] }],
+        }, expect.any(Object));
+    });
+
+    it('allows appending in details without showing contract editing or ordinary finance upload controls', async () => {
+        window.history.replaceState({}, '', '/objects/project?record=p1&mode=detail');
+        const detail = { ...props, selectedRecord: { id: 'p1', code: 'P1', payload: {}, display: {} }, uploadTargets: [{ id: 'c1', code: 'HT1' }] };
+        const { rerender } = render(<Index {...detail} can={{ update: true }} />);
+        expect(screen.queryByLabelText('选择合同附件')).not.toBeInTheDocument();
+        rerender(<Index {...detail} />);
+        const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ saved: true }) });
+        fireEvent.change(screen.getByLabelText('上传至'), { target: { value: 'c1' } });
+        expect(screen.queryByLabelText('新合同状态')).not.toBeInTheDocument();
+        fireEvent.submit(screen.getByRole('button', { name: '上传合同' }).form);
+        expect(await screen.findByText('合同附件已上传。')).toBeInTheDocument();
+        expect(request.mock.calls[0][0]).toBe('/projects/p1/contract-uploads');
+        expect(request.mock.calls[0][1].body.get('contract_id')).toBe('c1');
+        expect(request.mock.calls[0][1].body.has('status')).toBe(false);
+    });
+});

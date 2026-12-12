@@ -26,6 +26,52 @@ class MiniappContractUploadTest extends TestCase
         $this->artisan('xyc:sync-metadata')->assertSuccessful();
     }
 
+    public function test_finance_intake_is_opt_in_and_does_not_grant_customer_or_contract_management(): void
+    {
+        [$owner, $existing] = $this->fixture();
+        $finance = User::factory()->create();
+        $finance->roles()->attach(Role::where('name', 'finance')->firstOrFail());
+        $customers = BusinessObject::where('key', 'customer')->firstOrFail();
+        $projects = BusinessObject::where('key', 'project')->firstOrFail();
+        $this->actingAs($finance)->postJson("/objects/{$customers->id}", [])->assertForbidden();
+        $this->postJson("/objects/{$projects->id}", [])->assertForbidden();
+        $this->get('/objects/project')->assertInertia(fn ($page) => $page
+            ->where('can.create', false)->where('can.upload_contracts_only', false));
+
+        $finance->roles()->attach(Role::where('name', 'finance_intake')->firstOrFail());
+        $finance = $finance->fresh();
+        $this->actingAs($finance)->get('/objects/customer')->assertInertia(fn ($page) => $page
+            ->where('can.create', true)->where('can.update', false)->where('can.delete', false));
+        $this->postJson("/objects/{$customers->id}", ['payload' => ['name' => '录入客户']])->assertCreated();
+        $customer = $customers->records()->sole();
+        $this->putJson("/records/{$customer->id}", ['payload' => ['name' => '篡改']])->assertForbidden();
+        $this->deleteJson("/records/{$customer->id}")->assertForbidden();
+        $this->putJson("/project-customers/{$customer->id}", [])->assertForbidden();
+        $this->get('/objects/project')->assertInertia(fn ($page) => $page
+            ->where('can.create', true)->where('can.upload_contracts_only', true)
+            ->where('can.manage_contracts', false)->where('can.manage_customers', false)
+            ->where('creationFields', fn ($fields) => ! (collect($fields)->firstWhere('key', 'name')['readonly'] ?? false))
+            ->where('currentObject.fields', fn ($fields) => collect($fields)->firstWhere('key', 'name')['readonly']));
+        $payload = ['customer_id' => $customer->id, 'name' => '录入项目', 'business_owner_user_id' => (string) $owner->id];
+        $this->postJson("/objects/{$projects->id}", ['payload' => $payload, 'contracts' => [[
+            'status' => '已签署', 'contract_attachments' => [UploadedFile::fake()->createWithContent('合同.pdf', '%PDF-1.4 file')],
+        ]]])->assertCreated();
+        $project = $projects->records()->where('payload->name', '录入项目')->sole();
+        $contract = $this->contract($project);
+        $this->get("/objects/project?record={$project->id}")->assertInertia(fn ($page) => $page
+            ->where('uploadTargets.0.code', $contract->code)->missing('uploadTargets.0.payload')
+            ->where('selectedRecord.contracts', []));
+        $this->upload($finance, $project, ['contract_id' => $contract->id])->assertOk();
+        $this->assertCount(2, $contract->fresh()->payload['contract_attachments']);
+        $this->upload($finance, $existing, ['contract_id' => $contract->id])->assertNotFound();
+        $this->upload($finance, $existing, ['status' => '未签署'])->assertOk();
+        $this->get('/objects/contract')->assertForbidden();
+        $this->putJson("/records/{$project->id}", ['deleted_contract_ids' => [$contract->id]])->assertForbidden();
+        $this->putJson("/records/{$project->id}", ['payload' => [...$project->fresh()->payload, 'name' => '篡改', 'paid_amount' => 50]])->assertOk();
+        $this->assertSame('录入项目', $project->fresh()->payload['name']);
+        $this->assertEquals(50, $project->fresh()->payload['paid_amount']);
+    }
+
     public function test_new_contract_accepts_unknown_amount_without_ai_and_existing_upload_preserves_fields_and_files(): void
     {
         [$user, $project] = $this->fixture();

@@ -19,8 +19,9 @@ class ProjectContractUploadController extends Controller
     public function __invoke(Request $request, ObjectRecord $project, BusinessWorkspace $workspace, ProjectVisibility $visibility, SyncProjectContracts $contracts, ObjectRelations $relations): JsonResponse
     {
         $user = $request->user();
-        abort_unless($user->canDo('object.project.update') && $user->canDo('object.contract.view')
-            && ($workspace->isAdmin($user) || $workspace->isBusiness($user))
+        abort_unless($user->canDo('object.project.update')
+            && ($workspace->canEnterFinanceRecords($user)
+                || ($user->canDo('object.contract.view') && ($workspace->isAdmin($user) || $workspace->isBusiness($user))))
             && $visibility->allowsProject($user, $project)
             && $visibility->allowsProjectUpdate($user, $project)
             && $workspace->writableFieldKeys($project->businessObject, $user) !== [], 403);
