@@ -400,3 +400,77 @@ test('review confirmation regroups expenses and the invoice editor updates or cl
   assert.deepEqual(Array.from(p.draftPayload().items[0].attachments),['invoice','waybill']);
  } finally {p.closed=true;clearTimeout(p.draftTimer);}
 });
+
+const financeOptions={
+ types:['其他'],capabilities:{submit:true},finance_cc:[{id:7,name:'财务甲'},{id:8,name:'财务乙'}],
+ users:[{id:2,name:'同事'},{id:7,name:'财务甲'},{id:8,name:'财务乙'}]
+};
+const expenseForCc=()=>({description:'差旅',amount:'25.00',invoice_date:'',attachments:[{id:'ticket'}],failed:[]});
+
+test('new applications display locked finance CC separately and submit only voluntary recipients, including with no finance users',async()=>{
+ const template=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/form.wxml'),'utf8');
+ assert.match(template,/<checkbox checked="{{true}}" disabled="{{true}}"\/>财务（自动知会）/);
+ assert.ok(template.indexOf('财务（自动知会）')<template.indexOf('bindchange="cc"'));
+ assert.match(template,/bindtap="removeUnavailableCc"/);
+ for(const hasFinance of [true,false]){
+  const options=hasFinance?financeOptions:{...financeOptions,finance_cc:[],users:[financeOptions.users[0]]};
+  let submitted;
+  const p=load('form',{onClear(){},epoch:()=>1,request:async(url,method,data)=>{
+   if(url.endsWith('/options'))return options;
+   if(url.endsWith('/drafts'))return {records:{data:[]}};
+   submitted=data;return {record:{id:1}};
+  }},{redirectTo(){}});
+  p.onLoad({});await p.loaded;
+  assert.equal(p.data.financeNames,hasFinance?'财务甲、财务乙':'当前无可用财务账号');
+  assert.deepEqual(Array.from(p.data.users,user=>user.id),[2]);
+  assert.deepEqual(Array.from(p.draftPayload().cc),[]);
+  p.cc({detail:{value:['2','7']}});
+  assert.equal(p.data.users[0].checked,true);
+  p.setData({note:'差旅报销',items:[expenseForCc()]});
+  await p.submit();assert.deepEqual(Array.from(submitted.cc),[2]);
+ }
+});
+
+test('editing additional draft CC preserves explicit finance and unavailable IDs until the unavailable choice is removed',async()=>{
+ const draft={id:'d1',revision:5,payload:{type:'其他',title:'草稿',note:'差旅',items:[expenseForCc()],cc:[7,2,99]}};
+ let saved;
+ const p=load('form',{onClear(){},epoch:()=>1,request:async(url,method,data)=>{
+  if(url.endsWith('/options'))return financeOptions;
+  if(method==='PUT'){saved=data;return {draft:{revision:6}};}
+  return {draft};
+ }});
+ p.onLoad({draft:'d1'});await p.loaded;
+ try {
+  assert.equal(p.data.financeNames,'财务甲、财务乙');
+  assert.equal(p.data.users.length,1);assert.equal(p.data.users[0].checked,true);
+  assert.deepEqual(Array.from(p.data.unavailableCc,person=>person.id),['99']);
+  p.cc({detail:{value:[]}});
+  assert.deepEqual(Array.from(p.draftPayload().cc),[7,99]);
+  p.removeUnavailableCc({currentTarget:{dataset:{id:'7'}}});
+  assert.deepEqual(Array.from(p.draftPayload().cc),[7,99]);
+  p.removeUnavailableCc({currentTarget:{dataset:{id:99}}});
+  assert.equal(p.data.unavailableCc.length,0);
+  await p.flushDraft();
+  assert.deepEqual(Array.from(saved.payload.cc),[7]);assert.equal(saved.revision,5);
+ } finally {clearTimeout(p.draftTimer);}
+});
+
+test('resubmission distinguishes prior manual CC from current automatic finance and clears names on account switch',async()=>{
+ let epoch=1,clear;
+ const record={title:'出差',note:'差旅',type:'其他',total_cents:2500,items:[expenseForCc()],cc:[{id:7,name:'财务甲'},{id:99,name:'前同事'}],flow:{finance_cc:[{id:9,name:'旧财务'}]},can_resubmit:true,reimbursement_id:6,number:3};
+ const p=load('form',{onClear(callback){clear=callback;},epoch:()=>epoch,request:async url=>url.endsWith('/options')?financeOptions:{record}});
+ p.onLoad({id:3});await p.loaded;
+ assert.equal(p.data.financeNames,'财务甲、财务乙');assert.equal(p.data.unavailableCc[0].name,'前同事');
+ p.cc({detail:{value:['2']}});
+ assert.deepEqual(Array.from(p.draftPayload().cc),[7,99,2]);
+ epoch++;clear();p.cc({detail:{value:['2']}});
+ assert.equal(p.data.financeNames,'');assert.equal(p.data.unavailableCc.length,0);
+ assert.equal(p.data.users.length,0);assert.equal(p.data.cc.length,0);
+});
+
+test('a late options response after account change cannot populate finance recipients or open a draft',async()=>{
+ let resolve,epoch=1,calls=0;
+ const p=load('form',{onClear(){},epoch:()=>epoch,request:()=>{calls++;return new Promise(done=>{resolve=done;});}});
+ p.onLoad({draft:'d1'});epoch++;resolve(financeOptions);await p.loaded;
+ assert.equal(calls,1);assert.equal(p.data.financeNames,'');assert.equal(p.ready,false);
+});

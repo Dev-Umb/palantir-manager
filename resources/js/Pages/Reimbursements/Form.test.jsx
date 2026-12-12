@@ -128,8 +128,12 @@ it('preserves evidence links for retained files and clears only a removed source
 
 it('shows automatic finance CC independently from editable additional recipients', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => response({ draft })));
-    render(<Form {...props} finance_cc={[{ id: 10, name: '财务甲' }]} draft={draft} />);
-    expect(screen.getByText('提交时自动知会财务：财务甲')).toBeVisible();
+    const finance = { id: 10, name: '财务甲' };
+    render(<Form {...props} users={[finance, ...props.users]} finance_cc={[finance]} draft={draft} />);
+    expect(screen.getByText('财务（提交时自动知会）')).toBeVisible();
+    expect(screen.getByLabelText('财务甲')).toBeChecked();
+    expect(screen.getByLabelText('财务甲')).toBeDisabled();
+    expect(screen.getByLabelText('知会人')).not.toBeChecked();
     fireEvent.click(screen.getByLabelText('知会人'));
     fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
@@ -297,4 +301,30 @@ it('uploads one image to an existing recognized draft, retains its original, and
     expect(JSON.parse(fetch.mock.calls[0][1].body.get('draft_context'))).toMatchObject({
         id: draft.id, revision: 2, item: 0, payload: { items: [{ attachments: [file.id] }] },
     });
+});
+
+it('prechecks finance on new applications and preserves old explicit recipients on resubmission', async () => {
+    const finance = { id: 10, name: '财务甲' };
+    const options = { ...props, users: [finance, ...props.users], finance_cc: [finance] };
+    const fresh = render(<Form {...options} />);
+    expect(screen.getByLabelText('财务甲')).toBeChecked();
+    fresh.unmount();
+    vi.stubGlobal('fetch', vi.fn(async () => response({ draft: { ...draft, revision: 3 } })));
+    render(<Form {...options} draft={{ ...draft, payload: { ...payload, cc: [10], reimbursement_id: 2, expected_version: 1 } }} />);
+    expect(screen.getAllByLabelText('财务甲')).toHaveLength(1);
+    fireEvent.click(screen.getByLabelText('知会人'));
+    fireEvent.click(screen.getByText('保存草稿'));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(fetch.mock.calls[0][1].body).payload.cc).toEqual([10, 12]);
+});
+
+it('keeps manual CC available without finance and lets the applicant remove a deleted recipient', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response({ draft: { ...draft, revision: 3 } })));
+    render(<Form {...props} draft={{ ...draft, payload: { ...payload, cc: [92, 12] } }} />);
+    expect(screen.getByText('暂无可用财务账号')).toBeVisible();
+    fireEvent.click(screen.getByLabelText(/知会人已失效/));
+    expect(screen.getByLabelText('知会人')).toBeChecked();
+    fireEvent.click(screen.getByText('保存草稿'));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(fetch.mock.calls[0][1].body).payload.cc).toEqual([12]);
 });

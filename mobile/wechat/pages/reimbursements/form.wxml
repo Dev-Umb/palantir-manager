@@ -70,7 +70,21 @@
  <button class="manual-add-expense" disabled="{{busy || uploading || items.length>=50}}" bindtap="add">＋ 添加费用</button>
 </block>
 
-<view class="box"><view class="heading">申请信息</view><view class="field-label">报销标题</view><input disabled="{{busy || loading}}" placeholder="例如：客户拜访差旅报销" value="{{title}}" maxlength="120" data-key="title" bindinput="input"/><view class="field-label">报销类型</view><picker range="{{typeLabels}}" value="{{typeIndex}}" bindchange="type"><view class="field">{{typeLabels[typeIndex]}} ▾</view></picker><view class="field-label">报销说明</view><textarea disabled="{{busy || loading}}" placeholder="报销说明" value="{{note}}" maxlength="2000" data-key="note" bindinput="input"/><view wx:if="{{users.length}}" class="field-label">追加知会人</view><checkbox-group class="cc-choices" bindchange="cc"><label wx:for="{{users}}" wx:key="id" class="cc-person"><checkbox value="{{item.id}}" checked="{{item.checked}}" disabled="{{busy || loading}}"/>{{item.name}}</label></checkbox-group></view></view></scroll-view><view wx:if="{{error}}" class="submit-error">{{error}}</view><view class="oa-bottom row"><view><view wx:if="{{batchId && (reviewRows.length || reviewComplete)}}" class="total-label {{reviewRows.length?'review-pending':'review-ready'}}">{{reviewRows.length?'还有 '+reviewRows.length+' 项待补录':'已全部核对 · 共 '+items.length+' 笔'}}</view><view wx:else class="total-label">合计金额</view><view class="total-amount">¥{{total}}</view></view><button class="primary {{batchId && reviewRows.length?'review-pending':''}}" loading="{{busy}}" disabled="{{busy || uploading || loading}}" bindtap="submit">提交申请</button></view>
+<view class="box"><view class="heading">申请信息</view><view class="field-label">报销标题</view><input disabled="{{busy || loading}}" placeholder="例如：客户拜访差旅报销" value="{{title}}" maxlength="120" data-key="title" bindinput="input"/><view class="field-label">报销类型</view><picker range="{{typeLabels}}" value="{{typeIndex}}" bindchange="type"><view class="field">{{typeLabels[typeIndex]}} ▾</view></picker><view class="field-label">报销说明</view><textarea disabled="{{busy || loading}}" placeholder="报销说明" value="{{note}}" maxlength="2000" data-key="note" bindinput="input"/>
+ <block wx:if="{{financeNames}}">
+  <view class="field-label">知会人</view>
+  <view class="cc-choices"><label class="cc-person"><checkbox checked="{{true}}" disabled="{{true}}"/>财务（自动知会）</label></view>
+  <view class="sub">{{financeNames}}</view>
+ </block>
+ <view wx:if="{{users.length || unavailableCc.length}}" class="field-label">追加知会人</view>
+ <checkbox-group class="cc-choices" bindchange="cc">
+  <label wx:for="{{users}}" wx:key="id" class="cc-person"><checkbox value="{{item.id}}" checked="{{item.checked}}" disabled="{{busy || loading}}"/>{{item.name}}</label>
+ </checkbox-group>
+ <view wx:for="{{unavailableCc}}" wx:key="id" class="row">
+  <view class="grow exception-reason">{{item.name}} 已不可选</view>
+  <button class="text-button" data-id="{{item.id}}" bindtap="removeUnavailableCc" disabled="{{busy || loading}}">移除</button>
+ </view>
+</view></view></scroll-view><view wx:if="{{error}}" class="submit-error">{{error}}</view><view class="oa-bottom row"><view><view wx:if="{{batchId && (reviewRows.length || reviewComplete)}}" class="total-label {{reviewRows.length?'review-pending':'review-ready'}}">{{reviewRows.length?'还有 '+reviewRows.length+' 项待补录':'已全部核对 · 共 '+items.length+' 笔'}}</view><view wx:else class="total-label">合计金额</view><view class="total-amount">¥{{total}}</view></view><button class="primary {{batchId && reviewRows.length?'review-pending':''}}" loading="{{busy}}" disabled="{{busy || uploading || loading}}" bindtap="submit">提交申请</button></view>
 
 <view wx:if="{{invoiceReview}}" class="invoice-review-mask invoice-confirm-mask" catchtouchmove="stopReviewTouch">
  <view class="invoice-review-sheet" role="dialog" aria-label="核对发票信息">
