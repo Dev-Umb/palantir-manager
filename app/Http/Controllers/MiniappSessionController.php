@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Http\Middleware\HandleInertiaRequests;
+use App\Support\QuotationAccess;
 use App\Support\WechatLogin;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -16,6 +17,7 @@ class MiniappSessionController extends Controller
         $user = $request->user();
 
         return response()->json([
+            'excelQuotationEnabled' => config('quotation.excel_assistant.enabled') === true && QuotationAccess::allows($user),
             'aiChatEnabled' => config('wechat.miniapp_ai_chat_enabled') === true,
             'wechatConfigured' => app(WechatLogin::class)->configured(),
             'csrfToken' => $request->session()->token(),

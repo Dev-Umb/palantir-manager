@@ -164,3 +164,5 @@ require __DIR__.'/reimbursements.php';
 require __DIR__.'/material_arrivals.php';
 
 require __DIR__.'/template_accessories.php';
+
+require __DIR__.'/excel_quotation.php';
