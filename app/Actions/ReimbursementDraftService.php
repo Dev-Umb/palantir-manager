@@ -112,6 +112,18 @@ class ReimbursementDraftService
         });
     }
 
+    public function open(ReimbursementDraft $draft): array
+    {
+        $record = $this->present($draft);
+        if ($record['unread']) {
+            ReimbursementDraft::withoutTimestamps(fn () => ReimbursementDraft::whereKey($draft->id)
+                ->whereNull('version_id')->whereNull('viewed_at')->update(['viewed_at' => now()]));
+            $record['unread'] = false;
+        }
+
+        return $record;
+    }
+
     public function present(ReimbursementDraft $draft): array
     {
         $payload = $draft->payload;

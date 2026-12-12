@@ -56,3 +56,41 @@
     .oa-detail :is(summary,button,a) {scroll-margin-top:230px}
 }
 .oa-form{max-width:1000px}.oa-form-grid{display:grid;grid-template-columns:2fr 1fr 1fr;gap:16px}.oa-form .oa-expense:first-of-type{padding-top:0}.oa-form .oa-expense:last-of-type{margin-bottom:20px}.oa-form-footer{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}.oa-form-footer strong{font-size:22px;color:#246b95}.oa-form-footer [role=status]{font-size:13px;color:#617584}.oa-form-error{color:#a52e2e!important}.oa .oa-create-link{display:inline-block;padding:9px 14px;border-radius:7px;background:#246b95;color:white;text-decoration:none}.oa-draft-edit{margin-left:16px}.oa-upload{margin-top:16px}.oa-form fieldset:disabled{opacity:.7}@media(max-width:700px){.oa-form-grid{grid-template-columns:1fr}.oa-form-footer{position:static}}
+
+.oa-application-fields { display:grid; grid-template-columns:2fr 1fr; gap:16px }
+.oa-form .oa-expense h3 { margin:12px 0 }
+.oa-form .oa-form-grid { grid-template-columns:minmax(0,2fr) repeat(2,minmax(0,1fr)); gap:16px }
+.oa-form-grid textarea { flex:1; min-height:130px; line-height:1.55 }
+.oa-expense-totals { display:flex; flex-wrap:wrap; gap:10px; margin:12px 0 18px }
+.oa-expense-totals > div, .oa .oa-expense-totals > button { padding:10px 14px; border:1px solid #dfe6eb; border-radius:8px; background:#f8fafc; font-size:14px; color:#264459; text-align:left }
+.oa-expense-totals strong { margin-left:8px; font-variant-numeric:tabular-nums }
+.oa .oa-expense-totals > button[aria-pressed=true], .oa .oa-form-filters button[aria-pressed=true] { border-color:#246b95; background:#e8f4fb; color:#15517a }
+.oa-form-filters { padding-bottom:14px; border-bottom:1px solid #edf0f3 }
+.oa-form-filters button, .oa-expense button { font-size:13px }
+.oa-form .oa-draft-warnings { background:#fff6e7; padding:14px; border-radius:8px; margin-bottom:16px; overflow-wrap:anywhere }
+.oa-form details > summary { font-size:14px }
+.oa .oa-expense-file { flex-wrap:wrap; padding:12px; font-size:14px }
+.oa-expense-file > span { min-width:min(190px,100%) }
+.oa-expense-file > label, .oa-expense-file > details { width:100%; margin:4px 0; overflow-wrap:anywhere }
+.oa-expense-file .oa-actions, .oa-expense-file .oa-actions > * { max-width:100%; overflow-wrap:anywhere }
+.oa-form .oa-upload input { max-width:100%; padding:6px; cursor:pointer }
+.oa-upload input::file-selector-button { padding:7px 12px; margin-right:12px; cursor:pointer; border:none; border-radius:5px; background:#e6f1f9; color:#15517a }
+.oa-form .oa-clear-date { font-size:12px; border:none; padding:0; margin:0 0 8px }
+.oa-form .oa-form-footer { position:sticky; z-index:4; bottom:10px; box-shadow:0 5px 24px #16334c20; padding:14px 18px; gap:12px; overflow-wrap:anywhere }
+.oa-form-footer > p { width:100%; margin:0; max-height:20vh; overflow:auto }
+.oa-form-footer > strong { white-space:nowrap; font-variant-numeric:tabular-nums }
+.oa-form .oa-form-error { font-size:14px }
+.oa-form .oa-form-footer .oa-primary { padding:10px 22px; font-weight:600 }
+@container app-layout (max-width:800px) {
+    .oa-application-fields, .oa-form .oa-form-grid { grid-template-columns:minmax(0,1fr); gap:0 }
+    .oa-form .oa-form-footer { bottom:0; padding:12px }
+    .oa-form-footer .oa-actions { width:100% }
+    .oa-form-footer button { flex:1; white-space:nowrap }
+    .oa-form .oa-head { flex-wrap:wrap }
+    .oa-form .oa-expense-file { align-items:flex-start }
+}
+@container app-layout (max-width:760px) {
+    .oa-form .oa-form-footer { bottom:72px }
+    .oa-form { padding:12px }
+    .oa-form .oa-panel { padding:12px }
+}

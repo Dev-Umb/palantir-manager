@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Actions\ReimbursementBatchService;
 use App\Actions\ReimbursementDraftService;
 use App\Actions\ReimbursementService;
 use App\Http\Controllers\AuthController;
@@ -65,20 +66,21 @@ class ReimbursementTest extends TestCase
         $input['cc'] = [$this->reviewer->id];
         $record = $this->actingAs($this->owner)->postJson('/reimbursements', $input)->assertCreated()->json('record');
         $this->get('/reimbursements?workspace=approval&scope=all')->assertOk()->assertInertia(fn ($page) => $page
-            ->component('Reimbursements/Index')->where('approval_ui', false)
+            ->component('Reimbursements/Index')->where('approval_ui', false)->where('can_review', false)
             ->where('filters.workspace', 'application')->where('filters.scope', 'mine')->has('records.data', 1)
             ->where('nav.2.key', 'reimbursements')->where('nav.2.label', '报销申请')
             ->where('nav.2.href', route('reimbursements.index'))
             ->where('nav', fn ($nav) => ! collect($nav)->contains('key', 'reimbursement-approvals')));
         $this->actingAs($this->reviewer)->get('/reimbursements?scope=cc')->assertOk()->assertInertia(fn ($page) => $page
             ->where('filters.scope', 'cc')->has('records.data', 1));
-        $this->getJson('/reimbursements?scope=review')->assertOk()->assertJsonPath('records.data.0.id', $record['id']);
+        $this->getJson('/reimbursements?scope=review')->assertOk()->assertJsonPath('records.data.0.id', $record['id'])
+            ->assertJsonMissingPath('can_review');
         $this->getJson('/reimbursements/versions/'.$record['id'])->assertJsonPath('record.can_decide', true);
         $this->get('/reimbursements/versions/'.$record['id'])->assertOk()->assertInertia(fn ($page) => $page->where('approval_ui', false));
         $role = Role::firstOrCreate(['name' => 'admin'], ['label' => '管理员']);
         $this->admin->roles()->attach($role);
         $this->actingAs($this->admin)->get('/reimbursements?workspace=approval')->assertOk()->assertInertia(fn ($page) => $page
-            ->where('approval_ui', true)->where('filters.workspace', 'approval')->where('filters.scope', 'all')
+            ->where('approval_ui', true)->where('can_review', true)->where('filters.workspace', 'approval')->where('filters.scope', 'all')
             ->where('nav.2.label', '报销与审批')->where('nav.2.visible', true));
         $this->get('/reimbursements?scope=mine')->assertInertia(fn ($page) => $page
             ->where('approval_ui', true)->where('filters.scope', 'mine')->has('records.data', 0));
@@ -104,8 +106,128 @@ class ReimbursementTest extends TestCase
         $this->assertSame(0, ReimbursementVersion::count());
         $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id]);
         ReimbursementDraft::whereKey($id)->update(['batch_id' => $batch->id]);
-        $this->get('/reimbursements/create?draft='.$id)->assertConflict();
-        $this->get('/reimbursements/drafts/'.$id)->assertOk();
+        $this->get('/reimbursements/create?draft='.$id)->assertOk()->assertInertia(fn ($page) => $page
+            ->where('draft.batch_id', $batch->id)->where('draft.payload.note', '小程序修改'));
+        $this->get('/reimbursements/drafts/'.$id)->assertOk()->assertInertia(fn ($page) => $page->where('can_submit', true));
+        $this->owner->roles()->detach();
+        $this->actingAs($this->owner->fresh())->get('/reimbursements/drafts/'.$id)->assertInertia(fn ($page) => $page
+            ->where('can_submit', false)->where('draft.id', $id));
+        $this->get('/reimbursements/drafts')->assertInertia(fn ($page) => $page->where('can_submit', false));
+        $this->get('/reimbursements/create?draft='.$id)->assertForbidden();
+    }
+
+    public function test_pc_recognized_draft_preserves_multi_ticket_sources_on_edit_upload_and_submit(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+        $original = $this->input()['items'][0]['attachments'][0];
+        $file = ReimbursementBatchFile::factory()->create(['batch_id' => $batch->id, 'upload_id' => $original]);
+        $service = app(ReimbursementBatchService::class);
+        $service->recordRecognition($file, $file->upload, [
+            'status' => 'completed', 'issues' => [],
+            'items' => array_map(fn (int $page): array => [
+                'type' => '加油费', 'id' => $page.'-1', 'page' => $page, 'region' => '整页',
+                'category' => '加油费', 'kind' => 'invoice', 'voucher_label' => '电子发票',
+                'description' => "95号车用汽油\n凭证号码：1234567890123456789".$page, 'amount' => '10.00',
+            ], [1, 2]),
+        ]);
+        $service->finish($batch);
+        $draft = ReimbursementDraft::sole();
+        $url = '/reimbursements/drafts/'.$draft->id;
+        $edit = '/reimbursements/create?draft='.$draft->id;
+        $this->actingAs($this->person(['submit']))->get($edit)->assertForbidden();
+        $this->get($url.'/files/'.$original)->assertForbidden();
+        $this->actingAs($this->owner)->get('/reimbursements/drafts')->assertInertia(fn ($page) => $page
+            ->where('can_submit', true)->where('records.data.0.unread', true));
+        $this->getJson('/reimbursements/drafts')->assertJsonMissingPath('can_submit')->assertJsonPath('unread_drafts', 1);
+        $this->assertNull($draft->fresh()->viewed_at);
+        $this->travel(1)->minute();
+        $this->get($edit)->assertOk()->assertInertia(fn ($page) => $page
+            ->component('Reimbursements/Form')->where('draft.unread', false)->where('draft.batch_id', $batch->id)
+            ->where('categories', config('reimbursements.categories'))->where('voucher_labels', config('reimbursements.voucher_labels'))
+            ->where('max_items', config('reimbursements.max_items'))->where('draft.revision', $draft->revision)
+            ->where('draft.payload.items.0.description', $draft->payload['items'][0]['description'])
+            ->where('draft.payload.items.1.evidence_source.candidate_id', '2-1')
+            ->where('draft.payload.items.1.attachments.0.id', $original));
+        $this->assertNotNull($draft->fresh()->viewed_at);
+        $this->getJson('/reimbursements/drafts')->assertJsonPath('unread_drafts', 0);
+        $this->assertTrue($draft->fresh()->updated_at->equalTo($draft->updated_at));
+        $this->getJson($url)->assertJsonPath('draft.unread', false)->assertJsonMissingPath('can_submit');
+        $this->get($url.'/files/'.$original)->assertOk();
+
+        $payload = [...$draft->payload, 'note' => '项目出差', 'cc' => [$this->admin->id]];
+        $payload['items'][0]['amount'] = '12.34';
+        $payload['items'][1]['payment_date'] = '2026-12-07';
+        $saved = $this->putJson($url, ['payload' => $payload, 'revision' => $draft->revision])->assertOk()->json('draft');
+        $this->putJson($url, ['payload' => $draft->payload, 'revision' => $draft->revision])->assertConflict();
+        $this->deleteJson($url, ['revision' => $draft->revision])->assertConflict();
+        $context = ['id' => $draft->id, 'operation' => (string) Str::uuid(), 'item' => 1, 'payload' => $payload];
+        $upload = fn (int $revision): TestResponse => $this->postJson('/reimbursements/uploads', [
+            'draft_context' => json_encode([...$context, 'revision' => $revision], JSON_THROW_ON_ERROR),
+            'file' => UploadedFile::fake()->createWithContent('supplement.pdf', "%PDF-1.4\nreceipt"),
+        ]);
+        $upload($draft->revision)->assertConflict();
+        $uploaded = $upload($saved['revision'])->assertCreated()
+            ->assertJsonPath('draft.payload.items.1.attachments.1.evidence_status', null)
+            ->assertJsonPath('draft.payload.items.1.payment_date', '2026-12-07')->json();
+        $upload($saved['revision'])->assertCreated()->assertJsonPath('file.id', $uploaded['file']['id']);
+        $payload['items'][1]['attachments'][] = $uploaded['file']['id'];
+        $this->assertEquals($payload, $draft->fresh()->payload);
+        $this->get($edit)->assertInertia(fn ($page) => $page->where('draft.payload.items.0.amount', '12.34')
+            ->has('draft.payload.items.1.attachments', 2));
+        $submission = [...$payload, 'draft_id' => $draft->id, 'draft_revision' => $uploaded['draft']['revision'],
+            'batch_review_confirmed' => true, 'submission_key' => (string) Str::uuid()];
+        $this->postJson('/reimbursements', [...$submission, 'draft_revision' => $saved['revision']])->assertConflict();
+        $this->postJson('/reimbursements', [...$submission, 'manual_submission' => true])->assertUnprocessable();
+        $this->postJson('/reimbursements', [...$submission, 'title' => ''])->assertUnprocessable()->assertJsonValidationErrors('title');
+        $record = $this->submit($submission);
+        $this->assertSame($record['id'], $this->submit($submission)['id']);
+        $this->assertSame(2234, $record['total_cents']);
+        $this->assertSame(['1-1', '2-1'], array_column(array_column($record['items'], 'evidence_source'), 'candidate_id'));
+        $this->assertSame([$original, $uploaded['file']['id']], array_column($record['items'][1]['attachments'], 'id'));
+        foreach (['description', 'category', 'kind', 'voucher_label', 'payment_date'] as $field) {
+            $this->assertSame($payload['items'][1][$field], $record['items'][1][$field]);
+        }
+        $this->assertSame($record['id'], $draft->fresh()->version_id);
+        $this->get($edit)->assertConflict();
+    }
+
+    public function test_pc_failed_original_requires_review_and_can_be_reused_after_rejection(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+        $original = $this->input()['items'][0]['attachments'][0];
+        ReimbursementBatchFile::factory()->create(['batch_id' => $batch->id, 'upload_id' => $original, 'status' => 'failed']);
+        app(ReimbursementBatchService::class)->finish($batch);
+        $draft = ReimbursementDraft::sole();
+        $this->actingAs($this->owner)->get('/reimbursements/create?draft='.$draft->id)->assertInertia(fn ($page) => $page
+            ->where('draft.batch_pending_review', 1)->where('draft.payload.items.0.attachments.0.evidence_status', 'attention')
+            ->where('draft.payload.items.0.attachments.0.id', $original));
+        $payload = [...$draft->payload, 'note' => '出差打车'];
+        $payload['items'][0]['description'] = '出租车';
+        $payload['items'][0]['amount'] = '26.50';
+        $payload['items'][0]['kind'] = 'receipt';
+        $payload['items'][0]['voucher_label'] = '纸质收据';
+        $revision = $this->putJson('/reimbursements/drafts/'.$draft->id, [
+            'payload' => $payload, 'revision' => $draft->revision,
+        ])->assertOk()->json('draft.revision');
+        $submission = [...$payload, 'draft_id' => $draft->id, 'draft_revision' => $revision,
+            'batch_review_confirmed' => true, 'submission_key' => (string) Str::uuid()];
+        $this->postJson('/reimbursements', $submission)->assertUnprocessable()->assertJsonValidationErrors('items.0.attachments');
+        $this->postJson('/reimbursements/uploads/'.$original.'/evidence/review')->assertOk();
+        $first = $this->submit($submission);
+        $this->decision($this->reviewer, $first, 'reject', note: '请补充用途')->assertOk();
+        $this->actingAs($this->owner)->get('/reimbursements/create?version='.$first['id'])->assertInertia(fn ($page) => $page
+            ->where('source.status', 'rejected')->where('source.items.0.attachments.0.id', $original));
+        $this->postJson('/reimbursements', [...$payload, 'manual_submission' => true, 'submission_key' => (string) Str::uuid()])
+            ->assertUnprocessable();
+        $next = [...$payload, 'reimbursement_id' => $first['reimbursement_id'], 'expected_version' => 1, 'note' => '拜访客户打车'];
+        $id = (string) Str::uuid();
+        $this->postJson('/reimbursements/drafts', ['id' => $id, 'payload' => $next, 'revision' => 0])->assertCreated();
+        $this->get('/reimbursements/create?draft='.$id)->assertInertia(fn ($page) => $page
+            ->where('draft.source_status', 'rejected')->where('draft.payload.items.0.attachments.0.evidence_status', 'reviewed'));
+        $this->postJson('/reimbursements', [...$next, 'manual_submission' => true, 'submission_key' => (string) Str::uuid(),
+            'draft_id' => $id, 'draft_revision' => 1])->assertCreated()->assertJsonPath('record.number', 2)
+            ->assertJsonPath('record.items.0.attachments.0.id', $original)->assertJsonPath('record.items.0.voucher_label', '纸质收据');
+        $this->getJson($first['url'])->assertJsonPath('record.status', 'rejected')->assertJsonPath('record.note', $payload['note']);
     }
 
     public function test_pc_rejected_form_preserves_source_and_existing_non_admin_approval_flow(): void
@@ -201,7 +323,7 @@ class ReimbursementTest extends TestCase
         $record = $this->submit($input);
         $this->assertSame(0, ReimbursementNotice::where('user_id', $cashier->id)->count());
         $this->actingAs($cashier)->get('/reimbursements?workspace=approval')->assertOk()->assertInertia(fn ($page) => $page
-            ->where('approval_ui', true)->where('filters.scope', 'all')->has('records.data', 1)
+            ->where('approval_ui', true)->where('can_review', false)->where('filters.scope', 'all')->has('records.data', 1)
             ->where('capabilities.submit', false)->where('capabilities.configure', false));
         $this->decision($cashier, $record)->assertForbidden();
         $this->actingAs($cashier)->postJson('/reimbursements', $input)->assertForbidden();
