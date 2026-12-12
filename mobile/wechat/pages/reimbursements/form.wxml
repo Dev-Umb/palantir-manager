@@ -1,3 +1,6 @@
+<template name="shareAttachment">
+ <view role="button" class="share-file" aria-label="分享 {{file.name}} 到微信" data-index="{{file.cardIndex}}" data-key="{{file.key}}" data-action="share" catchtap="previewAttachment">分享</view>
+</template>
 <template name="expenseRow">
  <view class="expense-line">
   <view class="row"><text class="heading">费用 {{i+1}}</text>
@@ -11,7 +14,7 @@
   <button wx:if="{{row.files.length}}" class="text-button disclosure" data-i="{{i}}" bindtap="toggleFiles">附件 {{row.files.length}} 份<text wx:if="{{row.attentionCount}}" class="invoice-error"> · {{row.attentionCount}} 份待处理</text> · {{row.open?'收起':'展开'}}</button>
   <block wx:if="{{row.open}}">
    <view wx:for="{{row.files}}" wx:for-item="file" wx:key="key" class="invoice-file">
-    <view class="invoice-top" data-index="{{file.cardIndex}}" bindtap="previewAttachment"><view class="grow"><view class="invoice-name">{{file.name}}</view><view class="invoice-status">{{file.stateLabel}} · 预览原件</view></view></view>
+    <view class="invoice-top" data-index="{{file.cardIndex}}" bindtap="previewAttachment"><view class="grow"><view class="invoice-name">{{file.name}}</view><view class="invoice-status">{{file.stateLabel}} · 预览原件</view></view><template is="shareAttachment" data="{{file}}"/></view>
     <view wx:if="{{file.message}}" class="invoice-error">{{file.message}}</view>
     <view class="invoice-actions">
      <button wx:if="{{file.red && (!file.failed || file.localBatch)}}" class="text-button" data-index="{{file.cardIndex}}" bindtap="retryEvidence">重试</button>
@@ -30,14 +33,14 @@
   <view class="row expense-info"><view class="grow"><view class="voucher-line"><text class="voucher-label {{row.voucherTone}}">{{row.voucher}}</text><text class="expense-purpose">{{row.description || '待填写说明'}}</text></view>
    <view class="expense-meta">{{row.kind && row.kind!=='invoice'?'支付日期':'开票日期'}}：{{row.kind && row.kind!=='invoice'?row.payment_date || '未填写':row.invoice_date || '未填写'}}{{row.files.length?' · '+row.files[0].name:''}}</view></view><text class="draft-summary-money">{{row.amount?'¥'+row.amount:'待补金额'}}</text></view>
   <view wx:if="{{row.warning}}" class="expense-meta">{{row.warning}}</view>
-  <view class="expense-links"><view wx:if="{{row.files.length}}" role="button" class="original-link" data-i="{{row.rowIndex}}" bindtap="previewRow">原件{{row.files.length>1?' ('+row.files.length+')':''}}</view><view role="button" class="edit-link" data-i="{{row.rowIndex}}" bindtap="editExpense">修改金额/说明</view></view>
+  <view class="expense-links"><view wx:if="{{row.files.length}}" role="button" class="original-link" data-i="{{row.rowIndex}}" bindtap="previewRow">原件{{row.files.length>1?' ('+row.files.length+')':''}}</view><template wx:if="{{row.files.length===1}}" is="shareAttachment" data="{{file:row.files[0]}}"/><view role="button" class="edit-link" data-i="{{row.rowIndex}}" bindtap="editExpense">修改金额/说明</view></view>
  </view>
 </template>
 <navigation-bar title="{{batchId?'核对报销草稿':'报销申请'}}" back="{{true}}" color="#182331" background="#ffffff"/><scroll-view scroll-y class="scrollarea" type="list"><view wx:if="{{draftStatus}}" class="draft-save" bindtap="retryDraft">{{draftStatus}} · 仅自己可见</view><button wx:if="{{draftConflict}}" bindtap="reloadDraft">重新打开最新草稿</button><view class="oa form-space">
 <view class="box exception-box" wx:if="{{batchId && reviewRows.length}}">
  <view class="row"><view class="heading">待手工补录 / 需核对（{{reviewRows.length}} 项）</view><text class="exception-caption">原件已保留</text></view>
  <view wx:for="{{reviewRows}}" wx:for-item="row" wx:key="key" class="exception-card">
-  <view class="row"><view class="grow"><view class="file-heading" role="button" data-i="{{row.rowIndex}}" bindtap="editExpense"><text class="voucher-label {{row.voucherTone}}">{{row.voucher}}</text><text class="exception-file">{{row.selected.name}}</text><image class="edit-glyph" src="/assets/icons/edit@3x.png" aria-label="编辑费用"/></view><view class="exception-reason">{{row.selected.message || row.selected.stateLabel}}</view></view><view class="edit-link" role="button" data-index="{{row.selected.cardIndex}}" bindtap="previewAttachment">预览</view></view>
+  <view class="row"><view class="grow"><view class="file-heading" role="button" data-i="{{row.rowIndex}}" bindtap="editExpense"><text class="voucher-label {{row.voucherTone}}">{{row.voucher}}</text><text class="exception-file">{{row.selected.name}}</text><image class="edit-glyph" src="/assets/icons/edit@3x.png" aria-label="编辑费用"/></view><view class="exception-reason">{{row.selected.message || row.selected.stateLabel}}</view></view><view class="edit-link" role="button" data-index="{{row.selected.cardIndex}}" bindtap="previewAttachment">预览</view><template is="shareAttachment" data="{{file:row.selected}}"/></view>
   <picker wx:if="{{row.files.length>1}}" range="{{row.files}}" range-key="name" data-i="{{row.rowIndex}}" bindchange="selectReviewFile"><view class="expense-meta">切换原件（{{row.files.length}} 份） ▾</view></picker>
   <view class="edit-pair"><view><view class="entry-label">归类大类</view><picker range="{{categoryLabels}}" value="{{row.categoryIndex}}" data-i="{{row.rowIndex}}" bindchange="setCategory"><view class="compact-field">{{row.category}} ▾</view></picker></view><view><view class="entry-label">金额（元）*</view><input type="digit" placeholder="如 120.00" value="{{row.amount}}" data-i="{{row.rowIndex}}" data-key="amount" bindinput="itemInput"/></view></view>
   <view class="entry-label">费用说明（≤20 字）*</view><input value="{{row.description}}" maxlength="20" data-i="{{row.rowIndex}}" data-key="description" bindinput="itemInput" placeholder="填写实际费用用途"/>
@@ -63,7 +66,7 @@
   <button bindtap="chooseAttachments" disabled="{{busy || uploading || loading}}">＋ 批量添加 PDF / 图片</button>
   <view class="sub">上传附件后自行填写费用，不进行自动识别。</view>
  </block>
- <view wx:for="{{pendingUploads}}" wx:for-item="file" wx:key="key" class="sub" data-index="{{file.cardIndex}}" bindtap="previewAttachment">{{file.name}} · {{file.stateLabel}}</view>
+ <view wx:for="{{pendingUploads}}" wx:for-item="file" wx:key="key" class="sub row" data-index="{{file.cardIndex}}" bindtap="previewAttachment"><text class="grow">{{file.name}} · {{file.stateLabel}}</text><template is="shareAttachment" data="{{file}}"/></view>
 </view>
 <block wx:if="{{!batchId}}">
  <block wx:for="{{rowViews}}" wx:for-item="row" wx:key="key"><view wx:if="{{!row.needsReview}}" class="box"><template is="expenseRow" data="{{row,i:row.rowIndex,canRemove:items.length>1,atLimit:items.length>=50,busy,uploading,loading}}"/></view></block>
@@ -99,7 +102,7 @@
 </view>
 
 <view wx:if="{{expenseEditor}}" class="invoice-review-mask" catchtouchmove="stopReviewTouch"><view class="expense-sheet" role="dialog" aria-label="编辑单笔费用">
- <view class="review-header"><view class="row"><view class="grow"><view class="review-title">编辑单笔费用</view><view class="file-heading"><text class="voucher-label {{expenseEditor.voucherTone}}">{{expenseEditor.voucher}}</text><text class="expense-meta">{{expenseEditor.files[0].name}}</text></view></view><view wx:if="{{expenseEditor.files.length}}" role="button" class="edit-link" data-i="{{expenseEditor.rowIndex}}" bindtap="previewRow">看原件</view></view></view>
+ <view class="review-header"><view class="row"><view class="grow"><view class="review-title">编辑单笔费用</view><view class="file-heading"><text class="voucher-label {{expenseEditor.voucherTone}}">{{expenseEditor.voucher}}</text><text class="expense-meta">{{expenseEditor.files[0].name}}</text></view></view><view wx:if="{{expenseEditor.files.length}}" role="button" class="edit-link" data-i="{{expenseEditor.rowIndex}}" bindtap="previewRow">看原件</view><template wx:if="{{expenseEditor.files.length===1}}" is="shareAttachment" data="{{file:expenseEditor.files[0]}}"/></view></view>
  <scroll-view scroll-y type="list" class="editor-scroll" style="height:{{editorHeight}}px"><view class="oa editor-fields">
  <view wx:if="{{expenseEditor.warning}}" class="sub">{{expenseEditor.warning}}</view>
  <view class="edit-pair"><view><view class="entry-label">归类大类</view><picker range="{{categoryLabels}}" value="{{expenseEditor.categoryIndex}}" data-key="categoryIndex" bindchange="editorField"><view class="field">{{categoryLabels[expenseEditor.categoryIndex]}} ▾</view></picker></view><view><view class="entry-label">金额（元）*</view><input type="digit" value="{{expenseEditor.amount}}" data-key="amount" bindinput="editorField"/></view></view>
@@ -115,5 +118,9 @@
  </view></scroll-view>
  <view class="editor-actions"><button class="delete-expense" bindtap="deleteEdited" disabled="{{items.length<2 || busy}}">删除</button><button class="cancel-expense" bindtap="closeExpense">取消</button><button class="save-expense" bindtap="saveExpense">保存修改</button></view>
 </view></view>
-<view wx:if="{{previewRowKey}}" class="invoice-review-mask originals-mask"><view class="invoice-review-sheet"><view class="review-header">预览原件</view><scroll-view scroll-y class="review-scroll"><block wx:for="{{rowViews}}" wx:for-item="row" wx:key="key"><block wx:if="{{row.key===previewRowKey}}"><button wx:for="{{row.files}}" wx:key="key" data-index="{{item.cardIndex}}" bindtap="previewAttachment">{{item.name}}</button></block></block></scroll-view><button bindtap="closeOriginals">返回</button></view></view>
+<view wx:if="{{previewRowKey}}" class="invoice-review-mask originals-mask"><view class="invoice-review-sheet"><view class="review-header">预览原件</view><scroll-view scroll-y class="review-scroll"><block wx:for="{{rowViews}}" wx:for-item="row" wx:key="key"><block wx:if="{{row.key===previewRowKey}}">
+  <view wx:for="{{row.files}}" wx:for-item="file" wx:key="key" class="original-row" role="button" data-index="{{file.cardIndex}}" bindtap="previewAttachment">
+   <text class="original-name">{{file.name}}</text><text>预览</text><template is="shareAttachment" data="{{file}}"/>
+  </view>
+ </block></block></scroll-view><button bindtap="closeOriginals">返回</button></view></view>
 <view wx:if="{{association}}" class="invoice-review-mask"><view class="invoice-review-sheet"><view class="review-header">选择要关联的已有费用</view><scroll-view scroll-y class="review-scroll"><button wx:for="{{association.options}}" wx:key="key" data-key="{{item.key}}" bindtap="selectAssociation">{{item.label}}</button></scroll-view><button bindtap="closeAssociation">取消</button></view></view>

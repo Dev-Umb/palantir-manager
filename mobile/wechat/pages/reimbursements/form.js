@@ -222,7 +222,29 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
    const uploaded=await this.upload(i,file);file.uploading=false;if(uploaded){file.uploadedId=uploaded.id;uploaded.path=file.path;if(this.data.batchId){uploaded.evidence_status='queued';this.recognizeEvidence(uploaded);}}else file.error='上传失败，请重试';this.refreshAttachments();
   }}finally{this.batchEvidence=false;if(!this.closed && epoch===api.epoch())this.refreshAttachments();}
  },
- async previewAttachment(e){const file=this.data.attachmentCards[Number(e.currentTarget.dataset.index)];if(!file)return;try{if(file.path){await new Promise((resolve,reject)=>/\.pdf$/i.test(file.name)?wx.openDocument({filePath:file.path,fileType:'pdf',success:resolve,fail:()=>reject(Error('PDF 预览失败'))}):wx.previewImage({urls:[file.path],success:resolve,fail:()=>reject(Error('图片预览失败'))}));}else await require('../../services/attachments').open({content_url:'/reimbursements/uploads/'+file.id+'/preview',kind:file.mime==='application/pdf'?'pdf':'image',name:file.name});}catch(error){this.setData({error:error.message});}},
+ async previewAttachment(e){
+  const {index,key,action}=e.currentTarget.dataset;
+  const file=this.data.attachmentCards[Number(index)];
+  if(!file || this.openingAttachment || this.closed)return;
+  if(key && file.key!==key){wx.showToast({title:'附件已更新，请重新选择',icon:'none'});return;}
+  const attachments=require('../../services/attachments');
+  const isCurrent=()=>!this.closed && (this.epoch===undefined || this.epoch===api.epoch());
+  const attachment={
+   name:file.name,mime:file.mime,kind:(file.mime?file.mime==='application/pdf':/\.pdf$/i.test(file.name))?'pdf':'image',
+   content_url:file.id?'/reimbursements/uploads/'+encodeURIComponent(file.id)+'/preview':undefined
+  };
+  this.openingAttachment=true;
+  try{
+   const options={localPath:file.path,isCurrent};
+   if(action==='share')await attachments.share(attachment,options);
+   else await attachments.open(attachment,{...options,showMenu:true});
+  }catch(error){
+   if(isCurrent()){
+    if(action!=='share')this.setData({error:error.message});
+    wx.showToast({title:error.message,icon:'none'});
+   }
+  }finally{this.openingAttachment=false;}
+ },
  async recognizeEvidence(file,retry=false){
   if(file.evidencePolling)return;file.evidencePolling=true;const epoch=api.epoch();
   const active=()=>!this.closed && epoch===api.epoch() && !this.pending && this.data.items.some(r=>r.attachments.includes(file));

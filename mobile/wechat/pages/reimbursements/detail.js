@@ -60,6 +60,23 @@ Page({data:{record:null,loading:false,error:'',progress:true,cc:true,busy:false,
    if(epoch===api.epoch()&&this.sequence===sequence+1)this.setData({error:message});
   }
  },
- async file(e){if(this.data.busy)return;const {i,j,action}=e.currentTarget.dataset,file=this.data.record.items[i].attachments[j];this.setData({busy:true,error:''});try{if(action==='preview')await attachments.open({content_url:file.preview_url,kind:file.mime==='application/pdf'?'pdf':'image',name:file.name});else await oa.download(file.download_url,file.name);}catch(e){this.setData({error:e.message});}finally{this.setData({busy:false});}},
+ async file(e){
+  if(this.data.busy)return;
+  const {i,j,action}=e.currentTarget.dataset;
+  const file=this.data.record?.items[i]?.attachments[j];
+  if(!file || !['preview','download','share'].includes(action))return;
+  const sequence=this.sequence,isCurrent=()=>this.sequence===sequence;
+  const attachment={name:file.name,mime:file.mime,kind:file.mime==='application/pdf'?'pdf':'image'};
+  this.setData({busy:true,error:''});
+  try{
+   if(action==='preview')await attachments.open({...attachment,content_url:file.preview_url},{showMenu:true,isCurrent});
+   else await attachments.share({...attachment,content_url:file.download_url},{isCurrent});
+  }catch(error){
+   if(isCurrent()){
+    this.setData({error:error.message});
+    wx.showToast({title:error.message,icon:'none'});
+   }
+  }finally{if(isCurrent())this.setData({busy:false});}
+ },
  async zip(){if(this.data.busy)return;this.setData({busy:true,error:''});try{const r=this.data.record;await oa.download(r.zip_url,'BX-'+r.reimbursement_id+'-V'+r.number+'-发票.zip');}catch(e){this.setData({error:e.message});}finally{this.setData({busy:false});}}
 });

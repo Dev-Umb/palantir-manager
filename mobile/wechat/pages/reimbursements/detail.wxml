@@ -15,13 +15,15 @@
     <view class="sub" wx:if="{{record.items[i].voucher_label || record.items[i].invoice_date || record.items[i].payment_date}}">{{record.items[i].voucher_label}} {{record.items[i].payment_date?'支付日期 '+record.items[i].payment_date:record.items[i].invoice_date?'开票日期 '+record.items[i].invoice_date:''}}</view>
     <view wx:for="{{record.items[i].attachments}}" wx:for-item="file" wx:for-index="j" wx:key="id" class="file row"><view class="grow">{{file.name}}<view class="sub">{{file.kind}}</view></view>
      <button class="eye" aria-label="预览发票" data-i="{{i}}" data-j="{{j}}" data-action="preview" bindtap="file"><view class="eye-icon"><view class="eye-pupil"/></view></button>
-     <button class="text-button" data-i="{{i}}" data-j="{{j}}" data-action="download" bindtap="file">下载</button>
+     <button class="text-button" data-i="{{i}}" data-j="{{j}}" data-action="download" bindtap="file">下载 / 分享</button>
     </view>
    </view>
   </block>
  </view>
  <view wx:if="{{record.originals.length}}" class="preview-all" role="button" bindtap="toggleOriginals">{{showOriginals?'收起原件列表':'预览全部报销原件'}}</view>
- <block wx:if="{{showOriginals}}"><view wx:for="{{record.originals}}" wx:key="id" class="file row" role="button" data-i="{{item.i}}" data-j="{{item.j}}" data-action="preview" bindtap="file"><text class="grow">{{item.name}}</text><text class="zip-link">预览 ›</text></view></block>
+ <block wx:if="{{showOriginals}}"><view wx:for="{{record.originals}}" wx:key="id" class="file row" role="button" data-i="{{item.i}}" data-j="{{item.j}}" data-action="preview" bindtap="file"><text class="grow">{{item.name}}</text><text class="zip-link">预览</text>
+  <button class="text-button" aria-label="分享 {{item.name}} 到微信" data-i="{{item.i}}" data-j="{{item.j}}" data-action="share" catchtap="file">分享</button>
+ </view></block>
 </view>
 <view class="box"><view class="heading row" data-key="progress" bindtap="toggle">审批进度 <text>{{progress?'收起':'展开'}}</text></view><block wx:if="{{progress}}"><view wx:if="{{record.blocked}}" class="error">审批人已失效，请联系管理员。流程不会自动跳过。</view><view wx:for="{{record.nodes}}" wx:key="index" class="node"><view class="node-dot {{item.tone}}"/><view>{{index+1}}. {{item.name}} · {{item.mode==='all'?'会签':'或签'}}</view><view class="sub">{{item.peopleText}} · {{item.state}}</view><view wx:for="{{item.decisions}}" wx:for-item="d" wx:key="user_id" class="note">{{d.name}}：{{d.label}} {{d.note}}</view></view></block></view><view class="box"><view class="heading row" data-key="cc" bindtap="toggle">知会人员 <text>{{cc?'收起':'展开'}}</text></view><block wx:if="{{cc}}"><view wx:if="{{record.financeCc}}">提交时自动知会财务：{{record.financeCc}}</view><view>固定：{{record.fixedCc}}</view><view>追加：{{record.extraCc}}</view></block></view><view wx:if="{{canApprove}}" class="box"><view class="heading">审批意见（选填）</view><input value="{{decisionNote}}" maxlength="2000" bindinput="note" placeholder="填写同意通过时附带的意见" disabled="{{busy}}"/></view><view wx:if="{{record.status==='approved'}}" class="sub">审批通过不代表已付款。</view></block></view></scroll-view>
 
