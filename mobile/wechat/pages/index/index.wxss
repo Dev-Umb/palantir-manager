@@ -25,3 +25,4 @@
 .panel-value{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-top:12rpx;font-size:24rpx;font-weight:550;color:#182331}
 
 .banner-sub{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.with-quotation .shortcuts{flex-wrap:wrap}.with-quotation .shortcut{flex:0 0 25%}.with-quotation .shortcut:nth-child(n+5){margin-top:32rpx}

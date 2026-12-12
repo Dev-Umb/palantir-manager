@@ -8,6 +8,7 @@
     "pages/detail/detail",
     "pages/edit/edit",
     "pages/tools/tools",
+    "pages/quotation-assistant/index",
     "pages/customer/customer",
     "pages/reimbursements/index",
     "pages/reimbursements/form",
