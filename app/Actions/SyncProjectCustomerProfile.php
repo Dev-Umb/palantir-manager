@@ -23,7 +23,7 @@ class SyncProjectCustomerProfile
     ];
 
     /**
-     * @param  array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string}>}  $profile
+     * @param  array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string, link_only?: bool}>}  $profile
      * @return array{customer: array<string, mixed>|null, conflicts: array<int, array{field: string, label: string, current: string, submitted: string}>}
      */
     public function preview(array $profile): array
@@ -37,7 +37,7 @@ class SyncProjectCustomerProfile
     }
 
     /**
-     * @param  array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string}>}  $profile
+     * @param  array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string, link_only?: bool}>}  $profile
      * @return array{customer_id: string, contact_ids: array<int, string>}
      */
     public function handle(array $profile, User $user, CreateObjectRecord $writer): array
@@ -66,7 +66,7 @@ class SyncProjectCustomerProfile
     }
 
     /**
-     * @param  array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string}>}  $profile
+     * @param  array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string, link_only?: bool}>}  $profile
      * @return array{0: ObjectRecord|null, 1: ObjectRecord|null}
      */
     private function resolveCustomer(array $profile, bool $lock = false): array
@@ -103,7 +103,7 @@ class SyncProjectCustomerProfile
     }
 
     /**
-     * @param  array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string}>}  $profile
+     * @param  array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string, link_only?: bool}>}  $profile
      * @return array<int, array{field: string, label: string, current: string, submitted: string}>
      */
     private function customerConflicts(array $profile, ?ObjectRecord $customer, ?ObjectRecord $identityMatch): array
@@ -146,7 +146,7 @@ class SyncProjectCustomerProfile
     }
 
     /**
-     * @param  array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string}>}  $profile
+     * @param  array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string, link_only?: bool}>}  $profile
      */
     private function updateCustomer(
         ObjectRecord $customer,
@@ -187,7 +187,7 @@ class SyncProjectCustomerProfile
     }
 
     /**
-     * @param  array<int, array{id: string|null, name: string, phone: string}>  $contacts
+     * @param  array<int, array{id: string|null, name: string, phone: string, link_only?: bool}>  $contacts
      * @return array<int, string>
      */
     private function syncContacts(
@@ -206,12 +206,13 @@ class SyncProjectCustomerProfile
         return collect($contacts)
             ->map(function (array $contact) use ($customer, $user, $writer, $contactObject, $existingContacts): string {
                 $selected = $contact['id'] ? $existingContacts->firstWhere('id', $contact['id']) : null;
-                if ($contact['id'] && ! $selected) {
+                $linkOnly = $contact['link_only'] ?? false;
+                if (($contact['id'] || $linkOnly) && ! $selected) {
                     throw ValidationException::withMessages([
                         'payload.customer_profile.contacts' => '所选联系人不属于当前客户。',
                     ]);
                 }
-                if ($selected && $this->matchesContactIdentity($selected, $contact)) {
+                if ($selected && ($linkOnly || $this->matchesContactIdentity($selected, $contact))) {
                     return $selected->id;
                 }
 
@@ -246,7 +247,7 @@ class SyncProjectCustomerProfile
             ->all();
     }
 
-    /** @param array{id: string|null, name: string, phone: string} $contact */
+    /** @param array{id: string|null, name: string, phone: string, link_only?: bool} $contact */
     private function updateContact(ObjectRecord $record, array $contact, User $user): void
     {
         $before = $record->payload ?? [];
@@ -272,7 +273,7 @@ class SyncProjectCustomerProfile
         ]);
     }
 
-    /** @param array{id: string|null, name: string, phone: string} $contact */
+    /** @param array{id: string|null, name: string, phone: string, link_only?: bool} $contact */
     private function matchesContactIdentity(ObjectRecord $record, array $contact): bool
     {
         return $this->text($record->payload['name'] ?? $record->title) === $contact['name']
@@ -280,7 +281,7 @@ class SyncProjectCustomerProfile
     }
 
     /**
-     * @param  array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string}>}  $profile
+     * @param  array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string, link_only?: bool}>}  $profile
      * @return array{name: string, address: string, level: string, customer_nature: string}
      */
     private function customerPayload(array $profile): array

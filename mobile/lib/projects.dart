@@ -810,6 +810,12 @@ class _ProjectEditorState extends State<ProjectEditor> {
     });
     try {
       final writtenPayload = {...payload};
+      if (widget.id != null &&
+          !customerChanged &&
+          (writtenPayload['customer_id']?.toString().trim() ?? '').isEmpty) {
+        writtenPayload.remove('customer_id');
+        writtenPayload.remove('customer_contact_ids');
+      }
       if (customerChanged && mapOf(data?['can'])['manage_customers'] == true) {
         final profile = customerProfilePayload(
           customerProfile,
@@ -1188,6 +1194,9 @@ class _ProjectEditorState extends State<ProjectEditor> {
             : ['$value'],
         onChanged: (items) => setState(() {
           final ids = items.map((i) => '${i['id']}').toList();
+          if (key == 'customer_id' || key == 'customer_contact_ids') {
+            customerChanged = true;
+          }
           if (key == 'customer_id' && value != ids.firstOrNull) {
             payload['customer_contact_ids'] = [];
           }

@@ -26,7 +26,7 @@ import {
     readColumnOrder,
     readColumnWidths,
 } from '../../Components/objectGridColumnState';
-import { scopedRelationOptions } from '../../Components/objectGridRows';
+import { projectUpdatePayload, scopedRelationOptions } from '../../Components/objectGridRows';
 import { businessText } from '../../businessLanguage';
 import { formatObjectNumber } from '../../Components/objectNumberFormatting';
 
@@ -626,6 +626,7 @@ function EditRecordModal({ object, record, fields, relationOptions, closeHref, c
         }
         : { payload: payloadForEdit(record.payload, fields) });
     const submittingRef = useRef(false);
+    const customerEdited = useRef(false);
     const previewController = useRef(null);
     const [checkingCustomer, setCheckingCustomer] = useState(false);
     const [loadingContacts, setLoadingContacts] = useState(false);
@@ -634,8 +635,10 @@ function EditRecordModal({ object, record, fields, relationOptions, closeHref, c
 
     useEffect(() => () => previewController.current?.abort(), []);
 
-    function setEditPayload(payload) {
+    function setEditPayload(payload, fieldKey) {
+        if (['customer_id', 'customer_contact_ids'].includes(fieldKey)) customerEdited.current = true;
         if (payload.customer_profile !== updateForm.data.payload.customer_profile) {
+            customerEdited.current = true;
             previewController.current?.abort();
             previewController.current = null;
             setCheckingCustomer(false);
@@ -678,9 +681,16 @@ function EditRecordModal({ object, record, fields, relationOptions, closeHref, c
         }
 
         submittingRef.current = true;
-        updateForm.transform((data) => object.key === 'project'
-            ? { ...projectSubmissionData(withCustomerProfile(data, profile, overwriteConfirmed)), _method: 'put' }
-            : withCustomerProfile(data, profile, overwriteConfirmed));
+        updateForm.transform((data) => {
+            const submission = withCustomerProfile(data, profile, overwriteConfirmed);
+            if (object.key !== 'project') return submission;
+
+            return {
+                ...projectSubmissionData(submission),
+                payload: projectUpdatePayload(submission.payload, customerEdited.current),
+                _method: 'put',
+            };
+        });
         const options = {
             preserveScroll: true,
             forceFormData: object.key === 'project',
@@ -904,7 +914,7 @@ function RecordForm({ uploadOnly = false, objectKey, record = null, fields, payl
                 ? `客户已变更，已清除 ${clearedCount} 位不属于新客户的联系人。`
                 : '');
         }
-        setPayload(next);
+        setPayload(next, key);
     }
 
     function setCustomerProfile(profile) {

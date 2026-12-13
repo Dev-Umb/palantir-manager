@@ -320,6 +320,27 @@ describe('ObjectGrid date editing', () => {
         ]);
     });
 
+    it('keeps stale contacts in the optimistic row but omits them and the blank customer when editing another field', async () => {
+        const project = {
+            id: 'project-1', code: 'PRJ-001', title: '甲项目',
+            payload: { name: '甲项目', weight: 2, customer_id: null, customer_contact_ids: ['contact-a'] },
+            display: { customer_contact_ids: ['甲联系人'] },
+        };
+        const changed = vi.fn();
+        render(<ObjectGrid object={{ key: 'project' }} records={[project]}
+            fields={[{ key: 'weight', label: '重量', type: 'number' }]}
+            can={{ update: true }} relationOptions={{}} onRecordChange={changed} />);
+        const cell = await screen.findByRole('gridcell', { name: '2.00' });
+        fireEvent.click(cell);
+        fireEvent.keyDown(cell, { key: 'Enter', code: 'Enter' });
+        const input = await screen.findByRole('spinbutton');
+        fireEvent.change(input, { target: { value: '9' } });
+        fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+        await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledOnce());
+        expect(JSON.parse(globalThis.fetch.mock.calls[0][1].body).payload).toEqual({ name: '甲项目', weight: '9' });
+        expect(changed.mock.calls[0][0].payload).toEqual({ ...project.payload, weight: '9' });
+    });
+
     it('clears the project customer and contacts together and restores both when a contract blocks the change', async () => {
         // jsdom has no layout parent for the relation editor popup.
         vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body);

@@ -313,6 +313,52 @@ class ProjectCustomerInlineSyncTest extends TestCase
         $this->assertSame($oldContact->payload, $oldContact->fresh()->payload);
     }
 
+    public function test_unedited_default_keeps_the_selected_id_and_concurrent_contact_changes(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $project = $this->project($owner, null);
+        $customer = $this->customer($owner);
+        $contact = $this->contact($customer, $owner, '原姓名', '13800000000');
+        $profile = $this->profile($customer->id, contacts: [
+            ['id' => $contact->id, 'name' => '原姓名', 'phone' => '13800000000', 'link_only' => '1'],
+        ]);
+        $this->actingAs($owner)->postJson('/project-customer-profile/preview', $profile)->assertOk();
+        $contact->update(['title' => '新姓名', 'payload' => [...$contact->payload, 'name' => '新姓名', 'phone' => '13800000001']]);
+
+        foreach ([false, true] as $duplicate) {
+            if ($duplicate) {
+                $this->contact($customer, $owner, '原姓名', '13800000000');
+            }
+
+            $this->post('/records/'.$project->id, [
+                '_method' => 'put',
+                'payload' => ['name' => '补录客户', 'customer_profile' => $profile],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+
+            $this->assertSame([$contact->id], $project->fresh()->payload['customer_contact_ids']);
+            $this->assertSame('新姓名', $contact->fresh()->title);
+            $this->assertSame('13800000001', $contact->fresh()->payload['phone']);
+        }
+        $this->assertFalse(AuditLog::where('action', 'project.customer_contact.update')->exists());
+    }
+
+    public function test_link_only_cannot_create_or_borrow_a_contact(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $project = $this->project($owner, null);
+        $customer = $this->customer($owner);
+        $other = $this->contact($this->customer($owner, '其他地址'), $owner, '其他联系人', null);
+        foreach ([null, $other->id] as $id) {
+            $this->actingAs($owner)->putJson('/records/'.$project->id, [
+                'payload' => ['name' => '补录客户', 'customer_profile' => $this->profile($customer->id, contacts: [
+                    ['id' => $id, 'name' => '其他联系人', 'link_only' => true],
+                ])],
+            ])->assertUnprocessable()->assertJsonValidationErrors('payload.customer_profile.contacts');
+        }
+        $this->assertSame($project->payload, $project->fresh()->payload);
+        $this->assertSame(1, $this->object('customer_contact')->records()->count());
+    }
+
     public function test_manually_editing_a_selected_contact_still_updates_its_phone(): void
     {
         $owner = $this->userWithRole('business', '业务员甲');

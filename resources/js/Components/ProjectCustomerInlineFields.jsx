@@ -40,7 +40,7 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
         const first = (items ?? contactOptions.items ?? []).find((item) =>
             item.id && item.meta?.customer_id === customerId && item.meta?.status !== '停用' && item.meta?.name,
         );
-        if (first) onChange({ ...profile, contacts: [contactFromOption(first)] });
+        if (first) onChange({ ...profile, contacts: [{ ...contactFromOption(first), link_only: true }] });
     });
 
     useEffect(() => {
@@ -135,7 +135,7 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
             ...profile,
             overwrite_confirmed: false,
             contacts: profile.contacts.map((contact, contactIndex) => (
-                contactIndex === index ? { ...contact, [key]: value } : contact
+                contactIndex === index ? { ...contact, [key]: value, link_only: false } : contact
             )),
         });
     }
@@ -355,6 +355,7 @@ export function normalizedProjectCustomerProfile(profile, overwriteConfirmed = f
                 id: contact.id || null,
                 name: String(contact.name).trim(),
                 phone: String(contact.phone || '').trim(),
+                ...(contact.id && contact.link_only ? { link_only: true } : {}),
             })),
     };
 }

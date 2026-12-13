@@ -504,6 +504,11 @@ describe('project customer contact choices', () => {
     it.each([
         ['new project', null],
         ['edited project', { id: 'project-1', code: 'PRJ-001', payload: { name: '原项目', customer_id: '', customer_contact_ids: [] }, display: {} }],
+        ['project with stale contacts', {
+            id: 'project-1', code: 'PRJ-001', display: {},
+            payload: { name: '原项目', customer_id: null, customer_contact_ids: ['contact-a'] },
+            contacts: [{ id: 'contact-a', name: '甲联系人' }],
+        }],
     ])('saves a %s without sending an empty customer profile or checking for conflicts', (_, project) => {
         const request = vi.spyOn(globalThis, 'fetch');
         const { dialog, save } = renderCustomerForm(project);
@@ -514,6 +519,19 @@ describe('project customer contact choices', () => {
         }
         fireEvent.click(save);
         expect(request).not.toHaveBeenCalled();
+        expect(inertia.post.mock.calls[0][1].payload).toEqual(project
+            ? { name: '演示项目' }
+            : { name: '演示项目', customer_id: '', customer_contact_ids: [] });
+    });
+
+    it('submits an explicit clear even if the project had only leftover contacts', () => {
+        const { dialog, save } = renderCustomerForm({
+            id: 'project-1', code: 'PRJ-001', display: {},
+            payload: { name: '原项目', customer_id: null, customer_contact_ids: ['contact-a'] },
+            contacts: [{ id: 'contact-a', name: '甲联系人' }],
+        });
+        fireEvent.click(dialog.getByRole('button', { name: '清空客户' }));
+        fireEvent.click(save);
         expect(inertia.post.mock.calls[0][1].payload).toEqual({ name: '演示项目', customer_id: '', customer_contact_ids: [] });
     });
 
@@ -637,10 +655,12 @@ describe('project customer contact choices', () => {
     });
 
     it.each([
-        ['keeps', false, false],
-        ['removes', true, false],
-        ['removes during preview', true, true],
-    ])('%s the new customer’s first available contact when saving an edited project', async (_, removeDefault, changeDuringPreview) => {
+        ['keeps', false, false, null],
+        ['edits the phone of', false, false, { field: '手机号', key: 'phone', value: '13900000001' }],
+        ['renames', false, false, { field: '联系人姓名*', key: 'name', value: '新姓名' }],
+        ['removes', true, false, null],
+        ['removes during preview', true, true, null],
+    ])('%s the new customer’s first available contact when saving an edited project', async (_, removeDefault, changeDuringPreview, edit) => {
         const project = {
             id: 'project-1',
             code: 'PRJ-001',
@@ -713,6 +733,7 @@ describe('project customer contact choices', () => {
         expect(editor.queryByText(/甲联系人/)).not.toBeInTheDocument();
         expect(editor.getByRole('button', { name: /^乙联系人/ })).toBeInTheDocument();
         expect(inertia.post).not.toHaveBeenCalled();
+        if (edit) fireEvent.change(editor.getByLabelText(edit.field), { target: { value: edit.value } });
         let finishPreview;
         if (changeDuringPreview) {
             request.mockReturnValueOnce(new Promise((resolve) => { finishPreview = resolve; }));
@@ -731,11 +752,13 @@ describe('project customer contact choices', () => {
 
         fireEvent.click(save);
         await waitFor(() => expect(inertia.post).toHaveBeenCalledTimes(1));
-        const contacts = removeDefault ? [] : [first];
+        const expectedContact = edit ? { ...first, [edit.key]: edit.value } : { ...first, link_only: true };
+        const contacts = removeDefault ? [] : [expectedContact];
         expect(request).toHaveBeenCalledTimes(changeDuringPreview ? 3 : 2);
         const [previewUrl, previewOptions] = request.mock.calls.at(-1);
         expect(previewUrl).toBe('/project-customer-profile/preview');
-        expect(JSON.parse(previewOptions.body)).toMatchObject({ customer_id: 'customer-b', contacts });
+        expect(JSON.parse(previewOptions.body).customer_id).toBe('customer-b');
+        expect(JSON.parse(previewOptions.body).contacts).toEqual(contacts);
         expect(inertia.post).toHaveBeenCalledWith(
             expect.stringContaining('/records/project-1?'),
             expect.objectContaining({

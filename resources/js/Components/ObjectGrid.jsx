@@ -15,7 +15,7 @@ import MultiComboBox from './MultiComboBox';
 import RowActions from './RowActions';
 import { columnOrderFromState, columnWidthsFromState } from './objectGridColumnState';
 import { formatObjectNumber } from './objectNumberFormatting';
-import { expandObjectRecords, isItemField, rawRowValue, sameRecordSpan, scopedRelationOptions, updateRecordField } from './objectGridRows';
+import { expandObjectRecords, isItemField, projectUpdatePayload, rawRowValue, sameRecordSpan, scopedRelationOptions, updateRecordField } from './objectGridRows';
 
 const modules = [CellSpanModule, CellStyleModule, ClientSideRowModelApiModule, ClientSideRowModelModule, ColumnApiModule, CustomEditorModule, DateFilterModule, LocaleModule, NumberFilterModule, RowApiModule, RowStyleModule, ScrollApiModule, TextFilterModule, TooltipModule];
 export const MIN_DATA_COLUMN_WIDTH = 72;
@@ -246,7 +246,9 @@ export default function ObjectGrid({
             optimistic.customer = null;
             optimistic.contacts = [];
         }
-        const nextPayload = optimistic.payload;
+        const nextPayload = object.key === 'project'
+            ? projectUpdatePayload(optimistic.payload, ['customer_id', 'customer_contact_ids'].includes(field.key))
+            : optimistic.payload;
 
         onRecordChange(optimistic);
         setSaveState({ status: 'saving', message: `正在保存“${field.label}”…` });

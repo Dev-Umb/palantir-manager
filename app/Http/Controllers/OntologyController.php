@@ -1338,7 +1338,7 @@ class OntologyController extends Controller
     }
 
     /**
-     * @return array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string}>}|null
+     * @return array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string, link_only?: bool}>}|null
      */
     private function projectCustomerProfileData(Request $request, BusinessObject $object): ?array
     {
