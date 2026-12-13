@@ -11,7 +11,29 @@ test('owner filter combines with status and trimmed fuzzy query, reset restores 
 test('typing invalidates in-flight results and triggers only last debounced query',async()=>{let calls=0;const p=load('projects',{user:()=>({id:1})},{...realBusiness,list:async()=>{calls++;return {currentObject:{fields:[]},records:{data:[],current_page:1,last_page:1,total:0},can:{}};}});p.input({detail:{value:'周'}});p.input({detail:{value:'周远'}});assert.equal(p.sequence,2);await new Promise(r=>setTimeout(r,400));assert.equal(calls,1);p.onUnload();});
 test('editor back closes selector without navigating away from draft',()=>{const p=load('edit',{epoch:()=>1},realBusiness);p.data.choiceKey='customer_id';p.data.values={name:'未保存项目'};p.back();assert.equal(p.data.choiceKey,'');assert.equal(p.data.values.name,'未保存项目');});
 test('year input survives save and re-edit while full dates and concurrent fields are retained',async()=>{let payload;const api={epoch:()=>1,request:async(p,m,data)=>{payload=data;return {record:{id:'p1'}};}};const record={payload:{first_shipment_date:'2016',last_shipment_date:'2016-06-01',remark:'fresh'}};const page=load('edit',api,{...realBusiness,detail:async()=>({selectedRecord:record})});page.id='p1';page.record={payload:{...record.payload,remark:'old'}};page.allFields=[{key:'first_shipment_date',type:'date',allow_year:true},{key:'last_shipment_date',type:'date'},{key:'remark',type:'text'}];page.data.fields=page.allFields;page.data.values={...page.record.payload};page.input({currentTarget:{dataset:{key:'first_shipment_date'}},detail:{value:'2022'}});await page.submit();assert.equal(payload.payload.first_shipment_date,'2022');assert.equal(payload.payload.last_shipment_date,'2016-06-01');assert.equal(payload.payload.remark,'fresh');record.payload={...payload.payload};page.record={payload:payload.payload};page.data.values={...payload.payload};await page.submit();assert.equal(payload.payload.first_shipment_date,'2022');});
-function directCustomerPage(api){const p=load('edit',{epoch:()=>1,...api},realBusiness);p.id='';p.allFields=[{key:'name',type:'text'},{key:'customer_id',type:'relation'},{key:'customer_contact_ids',type:'multirelation'}];p.data.fields=p.allFields;p.data.values={name:'新项目',customer_id:'old',customer_contact_ids:['old-contact']};p.data.canEnterCustomer=true;p.data.customerDirect=true;Object.assign(p.data.customerDraft,{name:' 新客户 ',address:' 武汉 ',level:'A',customer_nature:'国央企',contactName:'张工',contactPhone:'123'});return p;}
+function directCustomerPage(api,business=realBusiness){const p=load('edit',{epoch:()=>1,...api},business);p.id='';p.allFields=[{key:'name',type:'text'},{key:'customer_id',type:'relation'},{key:'customer_contact_ids',type:'multirelation'}];p.data.fields=p.allFields;p.data.values={name:'新项目',customer_id:'old',customer_contact_ids:['old-contact']};p.data.canEnterCustomer=true;p.data.customerDirect=true;Object.assign(p.data.customerDraft,{name:' 新客户 ',address:' 武汉 ',level:'A',customer_nature:'国央企',contactName:'张工',contactPhone:'123'});return p;}
+test('projects save without a customer or a profile preview on create and explicit clear',async()=>{
+ for(const id of ['', 'p1']){
+  const calls=[];
+  const page=directCustomerPage({request:async(...args)=>{calls.push(args);return {record:{id:'p1'}};}}, {...realBusiness,detail:async()=>({selectedRecord:page.record})});
+  page.id=id;
+  if(id){
+   page.record={payload:structuredClone(page.data.values)};
+   page.data.customerDirect=false;
+  }
+  page.data.choiceKey='customer_id';
+  page.clearChoice();
+  await page.submit();
+  assert.equal(calls.length,1);
+  const [url,method,{payload}]=calls[0];
+  assert.equal(url,id?'/records/p1':'/objects/project');
+  assert.equal(method,id?'PUT':'POST');
+  assert.equal(payload.name,'新项目');
+  assert.equal(payload.customer_id,'');
+  assert.equal(payload.customer_contact_ids.length,0);
+  assert.equal(payload.customer_profile,undefined);
+ }
+});
 test('new project previews Web identity then submits customer and contact in one project transaction',async()=>{const calls=[];const p=directCustomerPage({request:async(...args)=>{calls.push(args);return args[0].endsWith('/preview')?{customer:null,conflicts:[]}:{record:{id:'p2'}};}});await p.submit();assert.equal(calls.length,2);assert.equal(calls[0][0],'/project-customer-profile/preview');assert.equal(calls[0][2].name,'新客户');assert.equal(calls[0][2].address,'武汉');assert.equal(calls[1][0],'/objects/project');const payload=calls[1][2].payload;assert.equal(payload.name,'新项目');assert.equal(payload.customer_id,undefined);assert.equal(payload.customer_contact_ids,undefined);assert.equal(payload.customer_profile.contacts[0].name,'张工');assert.equal(payload.customer_profile.overwrite_confirmed,false);});
 test('matching customer is reused by server contract without a separate customer create',async()=>{const urls=[];const p=directCustomerPage({request:async(url)=>{urls.push(url);return url.endsWith('/preview')?{customer:{id:'existing'},conflicts:[]}:{record:{id:'p3'}};}});await p.submit();assert.deepEqual(urls,['/project-customer-profile/preview','/objects/project']);});
 test('conflict cancellation preserves draft and does not save; explicit confirmation sets overwrite only for that submit',async()=>{const calls=[],conflicts=[{field:'level',label:'客户等级',current:'B',submitted:'A'}];const p=directCustomerPage({request:async(...args)=>{calls.push(args);return args[0].endsWith('/preview')?{conflicts}:{record:{id:'p4'}};}});p.confirmCustomerConflicts=async c=>{assert.equal(c[0].current,'B');return false;};await p.submit();assert.equal(calls.length,1);assert.equal(p.data.values.name,'新项目');assert.equal(p.data.customerDraft.name,' 新客户 ');assert.equal(p.data.busy,false);p.confirmCustomerConflicts=async()=>true;await p.submit();assert.equal(calls.length,3);assert.equal(calls[2][2].payload.customer_profile.overwrite_confirmed,true);assert.equal(p.data.customerDraft.overwrite_confirmed,undefined);});

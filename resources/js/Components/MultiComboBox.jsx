@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { comboMenuStyleFromRect, shouldCloseComboForPointer } from './comboBoxMenuPosition';
 import { useRemoteOptions } from './useRemoteOptions';
 
-export default function MultiComboBox({ value = [], items = [], selectedItems = [], onChange, onClose, startOpen = false, searchUrl = '', searchContext = {}, searchPlaceholder = '输入联系人姓名或手机号' }) {
+export default function MultiComboBox({ value = [], items = [], selectedItems = [], onChange, onItemsChange, onClose, startOpen = false, searchUrl = '', searchContext = {}, searchPlaceholder = '输入联系人姓名或手机号' }) {
     const [open, setOpen] = useState(startOpen);
     const [query, setQuery] = useState('');
     const [activeIndex, setActiveIndex] = useState(-1);
@@ -76,7 +76,11 @@ export default function MultiComboBox({ value = [], items = [], selectedItems = 
         const next = new Set(selected);
         if (next.has(id)) next.delete(id);
         else next.add(id);
-        onChange([...next]);
+        if (onItemsChange) {
+            onItemsChange([...next].map((key) => availableById.get(key) || initialById.get(key) || historicalById.get(key) || { id: key }));
+        } else {
+            onChange([...next]);
+        }
     }
 
     function navigate(event) {

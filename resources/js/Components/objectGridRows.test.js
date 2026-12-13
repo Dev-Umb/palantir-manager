@@ -73,6 +73,7 @@ describe('object grid line item rows', () => {
         const relationOptions = {
             customer_contact_ids: {
                 target: 'customer_contact',
+                search_url: '/contacts',
                 items: [
                     { id: 'contact-a', label: '甲联系人', meta: { customer_id: 'customer-a' } },
                     { id: 'contact-b', label: '乙联系人', meta: { customer_id: 'customer-b' } },
@@ -83,13 +84,14 @@ describe('object grid line item rows', () => {
         expect(gridRows.scopedRelationOptions(relationOptions, {
             customer_id: '',
             customer_contact_ids: [],
-        }).customer_contact_ids.items).toEqual([]);
+        }).customer_contact_ids).toMatchObject({ items: [], search_url: '' });
 
         expect(gridRows.scopedRelationOptions(relationOptions, {
             customer_id: 'customer-a',
             customer_contact_ids: ['contact-a'],
         }).customer_contact_ids).toMatchObject({
             items: [{ id: 'contact-a' }],
+            search_url: '/contacts',
             search_context: { customer_id: 'customer-a' },
         });
 

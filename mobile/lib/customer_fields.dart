@@ -61,6 +61,24 @@ Map<String, dynamic> customerProfilePayload(
       .toList(),
 };
 
+bool hasProjectCustomerDetails(Map<String, dynamic> profile) {
+  bool filled(dynamic value) =>
+      value != null && value.toString().trim().isNotEmpty;
+  return const [
+        'customer_id',
+        'name',
+        'address',
+        'level',
+        'customer_nature',
+      ].any((key) => filled(profile[key])) ||
+      maps(profile['contacts']).any(
+        (contact) =>
+            filled(contact['id']) ||
+            filled(contact['name']) ||
+            filled(contact['phone']),
+      );
+}
+
 class ProjectCustomerFields extends StatefulWidget {
   final PalantirApi api;
   final Map<String, dynamic> profile, options;
@@ -89,6 +107,20 @@ class _ProjectCustomerFieldsState extends State<ProjectCustomerFields> {
     final readonly = p['can_update'] == false;
     final contacts = maps(p['contacts']);
     final customerId = p['customer_id'];
+    final hasCustomer = customerId != null && '$customerId'.trim().isNotEmpty;
+    void selectCustomer(List<Map<String, dynamic>> items) {
+      final item = items.firstOrNull ?? {}, meta = mapOf(item['meta']);
+      change({
+        'customer_id': item['id'],
+        'name': meta['name'] ?? item['title'] ?? item['label'] ?? '',
+        'address': meta['address'] ?? '',
+        'level': meta['level'] ?? '',
+        'customer_nature': meta['customer_nature'] ?? '',
+        'can_update': meta['can_update'] ?? true,
+        'contacts': <Map<String, dynamic>>[],
+      });
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -96,25 +128,18 @@ class _ProjectCustomerFieldsState extends State<ProjectCustomerFields> {
           api: widget.api,
           label: '选择已有客户',
           options: mapOf(widget.options['customer_id']),
-          selected: customerId == null ? [] : ['$customerId'],
+          selected: hasCustomer ? ['$customerId'] : [],
           enabled: widget.enabled,
-          onChanged: (items) {
-            final item = items.firstOrNull ?? {},
-                meta = mapOf((items.firstOrNull ?? {})['meta']);
-            change({
-              'customer_id': item['id'],
-              'name': meta['name'] ?? item['title'] ?? item['label'] ?? '',
-              'address': meta['address'] ?? '',
-              'level': meta['level'] ?? '',
-              'customer_nature': meta['customer_nature'] ?? '',
-              'can_update': meta['can_update'] ?? true,
-              'contacts': <Map<String, dynamic>>[],
-            });
-          },
+          onChanged: selectCustomer,
         ),
+        if (hasCustomer)
+          TextButton(
+            onPressed: widget.enabled ? () => selectCustomer([]) : null,
+            child: const Text('清空项目客户'),
+          ),
         if (readonly) note('该客户和联系人为只读，可选择已有联系人关联本项目。'),
         for (final f in const [
-          ['name', '客户名称 *'],
+          ['name', '客户名称'],
           ['address', '客户地址'],
         ])
           Padding(
@@ -152,7 +177,7 @@ class _ProjectCustomerFieldsState extends State<ProjectCustomerFields> {
                   : (v) => change({...p, f[0]: v}),
             ),
           ),
-        if (customerId != null)
+        if (hasCustomer)
           InlineRelationField(
             key: ValueKey('contacts-$customerId'),
             api: widget.api,

@@ -50,6 +50,15 @@ export function updateRecordField(record, field, value, itemId = null) {
     };
 }
 
+export function projectUpdatePayload(payload, customerEdited) {
+    if (customerEdited || payload.customer_id) return payload;
+
+    const submitted = { ...payload };
+    delete submitted.customer_id;
+    delete submitted.customer_contact_ids;
+    return submitted;
+}
+
 export function flatExportRows(records, fields) {
     return expandObjectRecords(records, fields).map((row) => Object.fromEntries(
         fields.map((field) => [field.key, rawRowValue(field, row)]),
@@ -104,6 +113,7 @@ export function scopedRelationOptions(relationOptions = {}, payload = {}, displa
         ...withContext,
         customer_contact_ids: {
             ...withContext.customer_contact_ids,
+            ...(!customerId ? { search_url: '' } : {}),
             items,
             selectedItems,
         },

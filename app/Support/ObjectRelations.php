@@ -540,6 +540,7 @@ class ObjectRelations
         array $payload,
         ?User $user = null,
         array $existingPayload = [],
+        bool $allowUnchangedContactMismatch = false,
     ): void {
         $errors = [];
 
@@ -628,10 +629,16 @@ class ObjectRelations
 
             if ($object->key === 'project' && $field['key'] === 'customer_contact_ids') {
                 $customerId = $payload['customer_id'] ?? null;
+                if ($allowUnchangedContactMismatch
+                    && $customerId === ($existingPayload['customer_id'] ?? null)
+                    && $value === ($existingPayload['customer_contact_ids'] ?? null)) {
+                    continue;
+                }
+
                 $mismatched = $records->first(
                     fn (ObjectRecord $contact) => ($contact->payload['customer_id'] ?? null) !== $customerId,
                 );
-                if ($mismatched) {
+                if ($mismatched || ($records->isNotEmpty() && blank($customerId))) {
                     $errors["payload.{$field['key']}"] = '客户联系人必须属于当前选择的客户。';
 
                     continue;
@@ -808,11 +815,23 @@ class ObjectRelations
         $newCustomerId = $payload['customer_id'] ?? null;
         $contactIds = $payload['customer_contact_ids'] ?? null;
 
-        if ($object->key !== 'project'
-            || ! array_key_exists('customer_id', $existingPayload)
-            || $oldCustomerId === $newCustomerId
-            || ! is_array($contactIds)
-            || $contactIds === []) {
+        if ($object->key !== 'project' || ! is_array($contactIds) || $contactIds === []) {
+            return ['payload' => $payload, 'cleared_count' => 0];
+        }
+
+        if (blank($newCustomerId)) {
+            $oldContactIds = (array) ($existingPayload['customer_contact_ids'] ?? []);
+            if (array_diff($contactIds, $oldContactIds) !== []) {
+                throw ValidationException::withMessages([
+                    'payload.customer_contact_ids' => '请先选择客户，再添加联系人。',
+                ]);
+            }
+            $payload['customer_contact_ids'] = [];
+
+            return ['payload' => $payload, 'cleared_count' => count($contactIds)];
+        }
+
+        if ($oldCustomerId === $newCustomerId || ! array_key_exists('customer_id', $existingPayload)) {
             return ['payload' => $payload, 'cleared_count' => 0];
         }
 

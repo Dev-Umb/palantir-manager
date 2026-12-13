@@ -20,6 +20,18 @@ class PreviewProjectCustomerProfileRequest extends FormRequest
         return self::profileRules();
     }
 
+    /** @return array<string, string> */
+    public function messages(): array
+    {
+        return self::profileMessages();
+    }
+
+    /** @return array<string, string> */
+    public static function profileMessages(string $prefix = ''): array
+    {
+        return ["{$prefix}name.required" => '请填写客户名称。'];
+    }
+
     /** @return array<string, array<int, string>> */
     public static function profileRules(string $prefix = ''): array
     {
@@ -35,11 +47,12 @@ class PreviewProjectCustomerProfileRequest extends FormRequest
             "{$prefix}contacts.*.id" => ['nullable', 'uuid'],
             "{$prefix}contacts.*.name" => ['required', 'string', 'max:100'],
             "{$prefix}contacts.*.phone" => ['nullable', 'string', 'max:100'],
+            "{$prefix}contacts.*.link_only" => ['sometimes', 'boolean'],
         ];
     }
 
     /**
-     * @return array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string}>}
+     * @return array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string, link_only?: bool}>}
      */
     public function profile(): array
     {
@@ -48,7 +61,7 @@ class PreviewProjectCustomerProfileRequest extends FormRequest
 
     /**
      * @param  array<string, mixed>  $validated
-     * @return array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string}>}
+     * @return array{customer_id: string|null, name: string, address: string, level: string, customer_nature: string, overwrite_confirmed: bool, contacts: array<int, array{id: string|null, name: string, phone: string, link_only?: bool}>}
      */
     public static function normalizeProfile(array $validated): array
     {
@@ -64,6 +77,7 @@ class PreviewProjectCustomerProfileRequest extends FormRequest
                     'id' => $contact['id'] ?? null,
                     'name' => trim($contact['name']),
                     'phone' => trim((string) ($contact['phone'] ?? '')),
+                    'link_only' => (bool) ($contact['link_only'] ?? false),
                 ])
                 ->values()
                 ->all(),

@@ -9,10 +9,10 @@ use App\Models\StoredAttachment;
 use App\Models\User;
 use App\Support\BusinessFileStorage;
 use App\Support\ObjectRelations;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
@@ -117,7 +117,7 @@ class SyncProjectContracts
             ]);
         }
 
-        $existing = $project ? $this->contractsForProject($project)->keyBy('id') : collect();
+        $existing = $project ? $this->contractsForProject($project)->get()->keyBy('id') : collect();
         $unknownIds = $submittedIds->concat($deletedIds)->unique()->diff($existing->keys());
         if ($unknownIds->isNotEmpty()) {
             throw ValidationException::withMessages([
@@ -183,6 +183,9 @@ class SyncProjectContracts
 
                 foreach ($batch['contracts'] as $index => $contract) {
                     $existingContract = isset($contract['id']) ? $existing->get($contract['id']) : null;
+                    if (filled($existingContract?->payload['customer_id'] ?? null)) {
+                        $this->projectFinance->guardCustomerMatchesProject($project, $existingContract->payload['customer_id']);
+                    }
                     $retained = $this->retainedAttachments($contract, $existingContract?->payload ?? [], $index);
                     $this->guardEvidence($contract, $retained, $index);
                     $payload = $this->payload($project, $contract, $retained);
@@ -213,21 +216,7 @@ class SyncProjectContracts
                         $existingContract->payload ?? [],
                     );
                     $this->projectFinance->guardCustomerMatchesProject($project, $payload['customer_id'] ?? null);
-                    $oldPayload = $existingContract->payload ?? [];
-                    if ($oldPayload === $payload) {
-                        continue;
-                    }
-                    $existingContract->update(['payload' => $payload]);
-                    AuditLog::create([
-                        'user_id' => $user->id,
-                        'action' => 'object.update.project_contract',
-                        'subject_type' => 'contract',
-                        'subject_id' => $existingContract->id,
-                        'payload' => [
-                            'code' => $existingContract->code,
-                            'changes' => $this->payloadChanges($oldPayload, $payload),
-                        ],
-                    ]);
+                    $this->updateContract($existingContract, $payload, $user);
                 }
 
                 foreach ($batch['deleted_contract_ids'] as $deletedId) {
@@ -427,13 +416,60 @@ class SyncProjectContracts
         };
     }
 
-    /** @return Collection<int, ObjectRecord> */
-    private function contractsForProject(ObjectRecord $project): Collection
+    /** 在项目更新事务内，使用已加锁的项目检查合同归属。 */
+    public function syncCustomerOnProjectChange(ObjectRecord $project, ?string $customerId, User $user): void
+    {
+        $previousId = $project->payload['customer_id'] ?? null;
+        if (($previousId ?: null) === ($customerId ?: null)) {
+            return;
+        }
+
+        $contracts = $this->contractsForProject($project)->orderBy('id')->lockForUpdate()->get();
+        foreach ($contracts as $contract) {
+            $contractCustomerId = $contract->payload['customer_id'] ?? null;
+            if (($contractCustomerId ?: null) === ($customerId ?: null)) {
+                continue;
+            }
+            if (blank($previousId) && filled($customerId) && blank($contractCustomerId)) {
+                $this->updateContract($contract, [...$contract->payload, 'customer_id' => $customerId], $user);
+
+                continue;
+            }
+
+            throw ValidationException::withMessages([
+                'payload.customer_id' => blank($customerId)
+                    ? '关联合同已有客户，不能清空项目客户。'
+                    : '项目已有合同，客户必须保持一致。',
+            ]);
+        }
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function updateContract(ObjectRecord $contract, array $payload, User $user): void
+    {
+        $oldPayload = $contract->payload ?? [];
+        if ($oldPayload === $payload) {
+            return;
+        }
+        $contract->update(['payload' => $payload]);
+        AuditLog::create([
+            'user_id' => $user->id,
+            'action' => 'object.update.project_contract',
+            'subject_type' => 'contract',
+            'subject_id' => $contract->id,
+            'payload' => [
+                'code' => $contract->code,
+                'changes' => $this->payloadChanges($oldPayload, $payload),
+            ],
+        ]);
+    }
+
+    /** @return Builder<ObjectRecord> */
+    private function contractsForProject(ObjectRecord $project): Builder
     {
         return ObjectRecord::query()
             ->whereRelation('businessObject', 'key', 'contract')
-            ->where('payload->project_id', $project->id)
-            ->get();
+            ->where('payload->project_id', $project->id);
     }
 
     /** @return array<string, array{before: mixed, after: mixed}> */

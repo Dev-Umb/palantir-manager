@@ -75,6 +75,143 @@ class ProjectContractMaintenanceTest extends TestCase
         $this->assertSame(2, AuditLog::query()->where('action', 'object.create.project_contract')->count());
     }
 
+    public function test_customer_can_be_added_later_to_a_project_and_its_empty_contracts_without_resubmitting_them(): void
+    {
+        $owner = $this->userWithRole('business', '负责业务员');
+        $this->actingAs($owner)->post('/objects/'.$this->object('project')->id, [
+            'payload' => ['name' => '待补客户项目', 'business_owner_user_id' => (string) $owner->id],
+            'contracts' => [
+                [
+                    ...$this->contractData('已签署', 120000.45),
+                    'contract_attachments' => [UploadedFile::fake()->create('合同.pdf', 20, 'application/pdf')],
+                ],
+                $this->contractData('未签署', 80000),
+            ],
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $project = $this->object('project')->records()->where('title', '待补客户项目')->sole();
+        $contracts = $this->contractsFor($project);
+        $this->assertCount(2, $contracts);
+        $this->assertNull($project->payload['customer_id'] ?? null);
+        $other = $this->project($owner, '其他项目');
+        $this->updateProjectContracts($owner, $other, [$this->contractData('未签署', 5000)])
+            ->assertSessionHasNoErrors();
+        $otherContract = $this->contractsFor($other)->sole();
+        $customer = $this->customer($owner, '补录的客户');
+
+        $this->putJson("/records/{$project->id}", [
+            'payload' => [...$project->payload, 'customer_id' => $customer->id],
+        ])->assertOk();
+
+        $this->assertSame($customer->id, $project->fresh()->payload['customer_id']);
+        $this->assertSame($otherContract->payload, $otherContract->fresh()->payload);
+        foreach ($contracts as $contract) {
+            $this->assertNull($contract->payload['customer_id'] ?? null);
+            $updated = $contract->fresh()->payload;
+            $this->assertSame($customer->id, $updated['customer_id']);
+            $this->assertSame($customer->title, $updated['_snapshots']['customer_id']['label']);
+            $this->assertSame($contract->payload['amount'], $updated['amount']);
+            $this->assertSame($contract->payload['contract_attachments'], $updated['contract_attachments']);
+            $audit = AuditLog::query()->where('action', 'object.update.project_contract')
+                ->where('subject_id', $contract->id)->sole();
+            $this->assertSame($owner->id, $audit->user_id);
+            $this->assertSame(['before' => null, 'after' => $customer->id], $audit->payload['changes']['customer_id']);
+        }
+    }
+
+    public function test_inline_customer_and_contract_edits_are_saved_together_for_an_unassigned_project(): void
+    {
+        $owner = $this->userWithRole('business', '负责业务员');
+        $this->actingAs($owner)->postJson('/objects/project', [
+            'payload' => ['name' => '客户待定'],
+            'contracts' => [$this->contractData('未签署', 1500)],
+        ])->assertCreated();
+
+        $project = $this->object('project')->records()->sole();
+        $contract = $this->contractsFor($project)->sole();
+        $this->post("/records/{$project->id}", [
+            '_method' => 'put',
+            'payload' => [
+                'name' => $project->title,
+                'customer_id' => '',
+                'customer_profile' => ['name' => '同次补录客户', 'contacts' => [['name' => '张工']]],
+            ],
+            'contracts' => [[...$this->contractData('未签署', 1500), 'id' => $contract->id, 'remark' => '备注更新']],
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $customer = $this->object('customer')->records()->sole();
+        $this->assertSame($customer->id, $project->fresh()->payload['customer_id']);
+        $this->assertCount(1, $project->fresh()->payload['customer_contact_ids']);
+        $this->assertSame($customer->id, $contract->fresh()->payload['customer_id']);
+        $this->assertSame('备注更新', $contract->fresh()->payload['remark']);
+    }
+
+    public function test_a_project_cannot_clear_or_replace_an_existing_contract_customer(): void
+    {
+        $owner = $this->userWithRole('business', '负责业务员');
+        $project = $this->project($owner);
+        $this->updateProjectContracts($owner, $project, [$this->contractData('未签署', 3000)])
+            ->assertSessionHasNoErrors();
+        $contract = $this->contractsFor($project)->sole();
+        $project->refresh();
+
+        foreach ([null, $this->customer($owner, '其他客户')->id] as $customerId) {
+            $this->putJson("/records/{$project->id}", [
+                'payload' => [...$project->payload, 'customer_id' => $customerId, 'name' => '不应保存'],
+                'contracts' => [[...$this->contractData('未签署', 9000), 'id' => $contract->id]],
+            ])->assertUnprocessable()->assertJsonValidationErrors([
+                'payload.customer_id' => $customerId ? '项目已有合同，客户必须保持一致。' : '关联合同已有客户，不能清空项目客户。',
+            ]);
+            $this->assertSame($project->payload, $project->fresh()->payload);
+            $this->assertSame($contract->payload, $contract->fresh()->payload);
+        }
+    }
+
+    public function test_conflicting_contract_prevents_partial_customer_backfill_and_inline_customer_creation(): void
+    {
+        $owner = $this->userWithRole('business', '负责业务员');
+        $project = $this->project($owner);
+        $this->updateProjectContracts($owner, $project, [
+            $this->contractData('未签署', 1000),
+            $this->contractData('未签署', 2000),
+        ])->assertSessionHasNoErrors();
+        $contracts = $this->contractsFor($project);
+        $project->refresh()->update(['payload' => [...$project->payload, 'customer_id' => null]]);
+        $empty = $contracts->first();
+        $empty->update(['payload' => [...$empty->payload, 'customer_id' => null]]);
+
+        $this->putJson("/records/{$project->id}", [
+            'payload' => [...$project->payload, 'customer_profile' => ['name' => '冲突时不应新增']],
+        ])->assertUnprocessable()->assertJsonValidationErrors('payload.customer_id');
+
+        $this->assertNull($project->fresh()->payload['customer_id']);
+        $this->assertFalse($this->object('customer')->records()->where('title', '冲突时不应新增')->exists());
+        $this->assertNull($empty->fresh()->payload['customer_id']);
+        $this->assertSame($contracts->last()->payload, $contracts->last()->fresh()->payload);
+        $this->assertFalse(AuditLog::query()->where('action', 'object.update.project_contract')->exists());
+    }
+
+    public function test_saving_a_contract_batch_does_not_clear_a_customer_on_a_legacy_unassigned_project(): void
+    {
+        $owner = $this->userWithRole('business', '负责业务员');
+        $project = $this->project($owner);
+        $this->updateProjectContracts($owner, $project, [$this->contractData('未签署', 18000)])
+            ->assertSessionHasNoErrors();
+        $contract = $this->contractsFor($project)->sole();
+        $project->refresh()->update(['payload' => [...$project->payload, 'customer_id' => null]]);
+
+        $this->updateProjectContracts($owner, $project, [
+            [...$this->contractData('未签署', 30000), 'id' => $contract->id],
+        ])->assertSessionHasErrors('payload.customer_id');
+
+        $this->assertSame($contract->payload, $contract->fresh()->payload);
+        $this->putJson("/records/{$project->id}", [
+            'payload' => [...$project->payload, 'customer_id' => $contract->payload['customer_id']],
+        ])->assertOk();
+        $this->assertSame($contract->payload['customer_id'], $project->fresh()->payload['customer_id']);
+        $this->assertSame($contract->payload, $contract->fresh()->payload);
+    }
+
     public function test_project_update_appends_attachments_and_only_deletes_explicit_contract_ids(): void
     {
         $owner = $this->userWithRole('business', '负责业务员');
