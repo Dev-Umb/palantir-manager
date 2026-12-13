@@ -1,9 +1,13 @@
 import { Plus, Trash2 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useState } from 'react';
 import MultiComboBox from './MultiComboBox';
-import { useRemoteOptions } from './useRemoteOptions';
+import { fetchRemoteOptions, useRemoteOptions } from './useRemoteOptions';
 
-export default function ProjectCustomerInlineFields({ profile, onChange, customerOptions = {}, contactOptions = {}, initialCustomer = null }) {
+const CONTACT_LOOKUP_TIMEOUT_MS = 10000;
+
+export default function ProjectCustomerInlineFields({ profile, onChange, customerOptions = {}, contactOptions = {}, initialCustomer = null, onContactLoadingChange }) {
+    const [pendingCustomerId, setPendingCustomerId] = useState(null);
+    const [lookupFailed, setLookupFailed] = useState(false);
     const [pickedCustomer, setPickedCustomer] = useState(null);
     const [customerMenuOpen, setCustomerMenuOpen] = useState(false);
     const [customerQuery, setCustomerQuery] = useState(profile.name || '');
@@ -22,11 +26,54 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
         const keyword = customerQuery.trim().toLowerCase();
         return !keyword || customerName(item).toLowerCase().includes(keyword) || customerAddress(item).toLowerCase().includes(keyword);
     });
-    const availableContacts = useMemo(
-        () => uniqueItems([...(contactOptions.items || []), ...(contactOptions.selectedItems || [])]),
-        [contactOptions.items, contactOptions.selectedItems],
-    );
-    const selectedContactIds = profile.contacts.filter((contact) => contact.id).map((contact) => contact.id);
+    const selectedContacts = profile.contacts.filter((contact) => contact.id);
+    const selectedOptions = selectedContacts.map((contact) => ({ id: contact.id, label: contact.name }));
+    const contactUrl = contactOptions.search_url;
+    const finishLookup = useEffectEvent((customerId, items, failed = false) => {
+        if (customerId !== pendingCustomerId || customerId !== profile.customer_id) return;
+        setPendingCustomerId(null);
+        onContactLoadingChange(false);
+        setLookupFailed(failed);
+        if (profile.contacts.length > 0) return;
+
+        const first = (items ?? contactOptions.items ?? []).find((item) =>
+            item.id && item.meta?.customer_id === customerId && item.meta?.status !== '停用' && item.meta?.name,
+        );
+        if (first) onChange({ ...profile, contacts: [contactFromOption(first)] });
+    });
+
+    useEffect(() => {
+        if (!pendingCustomerId) return;
+        if (!contactUrl) {
+            finishLookup(pendingCustomerId);
+            return;
+        }
+
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => {
+            controller.abort();
+            finishLookup(pendingCustomerId, [], true);
+        }, CONTACT_LOOKUP_TIMEOUT_MS);
+        fetchRemoteOptions(contactUrl, '', { customer_id: pendingCustomerId }, controller.signal)
+            .then((items) => {
+                if (!controller.signal.aborted) finishLookup(pendingCustomerId, items);
+            })
+            .catch(() => {
+                if (!controller.signal.aborted) finishLookup(pendingCustomerId, [], true);
+            });
+        return () => {
+            window.clearTimeout(timeout);
+            controller.abort();
+        };
+    }, [pendingCustomerId, contactUrl]);
+
+    function stopLookup() {
+        if (pendingCustomerId) {
+            setPendingCustomerId(null);
+            onContactLoadingChange(false);
+        }
+        setLookupFailed(false);
+    }
 
     const selectedCustomer = [pickedCustomer, ...customerItems].find((item) => item?.id === profile.customer_id);
     const readonly = (selectedCustomer?.meta?.can_update
@@ -43,6 +90,12 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
     }
 
     function pickCustomer(item) {
+        const changed = profile.customer_id !== item.id;
+        if (changed && onContactLoadingChange) {
+            setLookupFailed(false);
+            setPendingCustomerId(item.id);
+            onContactLoadingChange(true);
+        }
         setPickedCustomer(item);
         onChange({
             customer_id: item.id,
@@ -51,26 +104,20 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
             level: item.meta?.level || '',
             customer_nature: item.meta?.customer_nature || '',
             overwrite_confirmed: false,
-            contacts: [],
+            contacts: !changed && onContactLoadingChange ? profile.contacts : [],
         });
         setCustomerQuery(customerName(item));
         setCustomerMenuOpen(false);
     }
 
-    function changeExistingContacts(ids) {
-        const selected = new Set(ids);
+    function changeExistingContacts(items) {
+        stopLookup();
+        const selected = new Set(items.map((item) => item.id));
         const retained = profile.contacts.filter((contact) => !contact.id || selected.has(contact.id));
         const existingIds = new Set(retained.map((contact) => contact.id).filter(Boolean));
-        const added = ids
-            .filter((id) => !existingIds.has(id))
-            .map((id) => {
-                const item = availableContacts.find((candidate) => candidate.id === id);
-                return {
-                    id,
-                    name: item?.meta?.name || item?.label || '',
-                    phone: item?.meta?.phone || '',
-                };
-            });
+        const added = items
+            .filter((item) => !existingIds.has(item.id) && item.meta?.customer_id === profile.customer_id)
+            .map(contactFromOption);
         onChange({ ...profile, contacts: [...retained, ...added], overwrite_confirmed: false });
     }
 
@@ -85,6 +132,7 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
     }
 
     function addContact() {
+        stopLookup();
         onChange({
             ...profile,
             overwrite_confirmed: false,
@@ -105,6 +153,7 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
             <legend>客户与联系人资料</legend>
             <p className="muted wide">{readonly ? '该客户主档及联系人为只读；可选择已有客户和联系人关联到本项目。' : '填写后随项目一次保存并同步到客户主档；客户按名称和地址识别。'}</p>
             {readonly && <button type="button" className="secondary-button small-action" onClick={() => {
+                stopLookup();
                 setPickedCustomer(null);
                 onChange({ customer_id: '', name: '', address: '', level: '', customer_nature: '', contacts: [], overwrite_confirmed: false });
             }}>改为新建客户</button>}
@@ -166,12 +215,13 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
             <div className="wide project-contact-selector">
                 <span>从该客户已有联系人中选择</span>
                 <MultiComboBox
-                    value={selectedContactIds}
-                    items={availableContacts}
-                    selectedItems={contactOptions.selectedItems || []}
+                    key={profile.customer_id}
+                    value={selectedContacts.map((contact) => contact.id)}
+                    items={contactOptions.items || []}
+                    selectedItems={selectedOptions}
                     searchUrl={contactOptions.search_url}
                     searchContext={contactOptions.search_context}
-                    onChange={changeExistingContacts}
+                    onItemsChange={changeExistingContacts}
                 />
             </div>
             <div className="wide project-contact-rows">
@@ -179,7 +229,11 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
                     <strong>客户联系人</strong>
                     {!readonly && <button type="button" className="secondary-button small-action" onClick={addContact}><Plus size={14} /> 添加联系人行</button>}
                 </div>
-                {profile.contacts.length === 0 && <p className="muted">暂无联系人，可从下拉选择或添加联系人行。</p>}
+                {pendingCustomerId && <p className="muted" role="status">正在加载该客户的联系人…</p>}
+                {lookupFailed && <p className="form-error" role="alert">未能加载默认联系人，请从下拉列表手动选择。</p>}
+                {!pendingCustomerId && !lookupFailed && profile.contacts.length === 0 && (
+                    <p className="muted">{readonly ? '暂无联系人，可从下拉选择。' : '暂无联系人，可从下拉选择或添加联系人行。'}</p>
+                )}
                 {profile.contacts.map((contact, index) => (
                     <div className="project-contact-row" key={contact.id || `new-contact-${index}`}>
                         <label>
@@ -223,9 +277,10 @@ export function CustomerProfileConflictDialog({ conflicts, onCancel, onConfirm, 
     );
 }
 
-export async function previewProjectCustomerProfile(profile) {
+export async function previewProjectCustomerProfile(profile, signal) {
     const response = await fetch('/project-customer-profile/preview', {
         method: 'POST',
+        signal,
         headers: {
             Accept: 'application/json',
             'Content-Type': 'application/json',
@@ -286,6 +341,10 @@ export function normalizedProjectCustomerProfile(profile, overwriteConfirmed = f
                 phone: String(contact.phone || '').trim(),
             })),
     };
+}
+
+function contactFromOption(item) {
+    return { id: item.id, name: item.meta.name || item.title || item.label || '', phone: item.meta.phone || '' };
 }
 
 function customerName(item) {

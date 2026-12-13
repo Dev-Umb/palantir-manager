@@ -608,10 +608,24 @@ function EditRecordModal({ object, record, fields, relationOptions, closeHref, c
         }
         : { payload: payloadForEdit(record.payload, fields) });
     const submittingRef = useRef(false);
-    const checkingCustomerRef = useRef(false);
+    const previewController = useRef(null);
     const [checkingCustomer, setCheckingCustomer] = useState(false);
+    const [loadingContacts, setLoadingContacts] = useState(false);
     const [customerError, setCustomerError] = useState('');
     const [customerConflicts, setCustomerConflicts] = useState([]);
+
+    useEffect(() => () => previewController.current?.abort(), []);
+
+    function setEditPayload(payload) {
+        if (payload.customer_profile !== updateForm.data.payload.customer_profile) {
+            previewController.current?.abort();
+            previewController.current = null;
+            setCheckingCustomer(false);
+            setCustomerConflicts([]);
+            setCustomerError('');
+        }
+        updateForm.setData('payload', payload);
+    }
 
     async function update(event) {
         event.preventDefault();
@@ -619,25 +633,29 @@ function EditRecordModal({ object, record, fields, relationOptions, closeHref, c
     }
 
     async function submitUpdate(overwriteConfirmed, skipPreview) {
-        if (submittingRef.current || checkingCustomerRef.current) return;
+        if (submittingRef.current || previewController.current || loadingContacts) return;
 
         const profile = updateForm.data.payload.customer_profile;
         if (object.key === 'project' && canManageCustomers && profile && !skipPreview) {
-            checkingCustomerRef.current = true;
+            const controller = new AbortController();
+            previewController.current = controller;
             setCheckingCustomer(true);
             setCustomerError('');
             try {
-                const preview = await previewProjectCustomerProfile(profile);
+                const preview = await previewProjectCustomerProfile(profile, controller.signal);
+                if (controller.signal.aborted) return;
                 if (preview.conflicts?.length) {
                     setCustomerConflicts(preview.conflicts);
                     return;
                 }
             } catch (error) {
-                setCustomerError(error.message || '客户资料检查失败。');
+                if (!controller.signal.aborted) setCustomerError(error.message || '客户资料检查失败。');
                 return;
             } finally {
-                checkingCustomerRef.current = false;
-                setCheckingCustomer(false);
+                if (previewController.current === controller) {
+                    previewController.current = null;
+                    setCheckingCustomer(false);
+                }
             }
         }
 
@@ -668,8 +686,10 @@ function EditRecordModal({ object, record, fields, relationOptions, closeHref, c
                         record={record}
                         fields={fields}
                         payload={updateForm.data.payload}
-                        setPayload={(payload) => updateForm.setData('payload', payload)}
+                        setPayload={setEditPayload}
                         processing={updateForm.processing || checkingCustomer}
+                        loadingContacts={loadingContacts}
+                        onContactLoadingChange={setLoadingContacts}
                         errors={{ ...updateForm.errors, customer_profile: customerError }}
                         submitLabel="保存"
                         relationOptions={relationOptions}
@@ -828,7 +848,7 @@ function ContractUpload({ project, targets }) {
     );
 }
 
-function RecordForm({ uploadOnly = false, objectKey, record = null, fields, payload, setPayload, processing, errors, submitLabel, relationOptions, recordDisplay = {}, canManageCustomers = false, canManageContracts = false, contracts = [], setContracts = () => {}, deletedContractIds = [], setDeletedContractIds = () => {} }) {
+function RecordForm({ uploadOnly = false, objectKey, record = null, fields, payload, setPayload, processing, loadingContacts = false, onContactLoadingChange, errors, submitLabel, relationOptions, recordDisplay = {}, canManageCustomers = false, canManageContracts = false, contracts = [], setContracts = () => {}, deletedContractIds = [], setDeletedContractIds = () => {} }) {
     const itemFields = fields.filter((field) => field.scope === 'item');
     const customerProfileFieldKeys = new Set(['customer_id', 'customer_contact_ids', 'customer_address', 'customer_level', 'customer_nature']);
     const formFields = objectKey === 'customer'
@@ -876,7 +896,8 @@ function RecordForm({ uploadOnly = false, objectKey, record = null, fields, payl
             data={payload}
             setData={setField}
             processing={processing}
-            submitLabel={submitLabel}
+            submitLabel={loadingContacts ? '正在加载联系人…' : submitLabel}
+            submitDisabled={loadingContacts}
             relationOptions={scopedOptions}
             attachmentPreviews={record?.attachment_previews || {}}
         >
@@ -891,6 +912,7 @@ function RecordForm({ uploadOnly = false, objectKey, record = null, fields, payl
                     initialCustomer={record?.customer}
                     profile={customerProfile}
                     onChange={setCustomerProfile}
+                    onContactLoadingChange={onContactLoadingChange}
                     customerOptions={relationOptions.customer_id || {}}
                     contactOptions={scopedOptions.customer_contact_ids || {}}
                 />

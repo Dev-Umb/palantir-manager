@@ -26,18 +26,9 @@ export function useRemoteOptions({ searchUrl, query, context = {}, initialItems 
             setFailed(false);
 
             try {
-                const response = await fetch(buildRemoteOptionsUrl(searchUrl, query, context), {
-                    headers: {
-                        Accept: 'application/json',
-                        'X-Requested-With': 'XMLHttpRequest',
-                    },
-                    signal: controller.signal,
-                });
-                if (!response.ok) throw new Error('关联选项加载失败');
-
-                const data = await response.json();
+                const options = await fetchRemoteOptions(searchUrl, query, context, controller.signal);
                 if (!controller.signal.aborted) {
-                    setItems(Array.isArray(data.items) ? data.items : []);
+                    setItems(options);
                 }
             } catch (error) {
                 if (error?.name !== 'AbortError' && !controller.signal.aborted) {
@@ -55,6 +46,17 @@ export function useRemoteOptions({ searchUrl, query, context = {}, initialItems 
     }, [contextKey, enabled, query, searchUrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
     return { items, loading, failed };
+}
+
+export async function fetchRemoteOptions(searchUrl, query, context, signal) {
+    const response = await fetch(buildRemoteOptionsUrl(searchUrl, query, context), {
+        headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        signal,
+    });
+    if (!response.ok) throw new Error('关联选项加载失败');
+
+    const data = await response.json();
+    return Array.isArray(data.items) ? data.items : [];
 }
 
 export function buildRemoteOptionsUrl(searchUrl, query, context = {}) {

@@ -187,7 +187,7 @@ export function FieldControl({ field, value, onChange, relationOptions = {}, aut
     return <input {...common} type="text" />;
 }
 
-export function SchemaForm({ fields, data, setData, submitLabel = '保存', processing, relationOptions = {}, attachmentPreviews = {}, children }) {
+export function SchemaForm({ fields, data, setData, submitLabel = '保存', submitDisabled = false, processing, relationOptions = {}, attachmentPreviews = {}, children }) {
     const editable = fields.filter((field) => field.scope !== 'item'
         && !field.readonly
         && (!Array.isArray(field.editable_when_status) || field.editable_when_status.includes(data.status))
@@ -211,7 +211,7 @@ export function SchemaForm({ fields, data, setData, submitLabel = '保存', proc
             {children}
             <div className="form-actions">
                 <span>标有 <b>*</b> 的项目必须填写</span>
-                <button type="submit" disabled={processing}>{processing ? '正在保存...' : submitLabel}</button>
+                <button type="submit" disabled={processing || submitDisabled}>{processing ? '正在保存...' : submitLabel}</button>
             </div>
         </div>
     );

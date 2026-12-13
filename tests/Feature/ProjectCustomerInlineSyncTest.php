@@ -113,6 +113,100 @@ class ProjectCustomerInlineSyncTest extends TestCase
         $this->assertSame(1, $this->object('customer_contact')->records()->where('title', '联系人甲')->count());
     }
 
+    public function test_switching_customer_keeps_the_selected_contact_id_without_rewriting_duplicate_or_blank_phone_records(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $oldCustomer = $this->customer($owner);
+        $oldContact = $this->contact($oldCustomer, $owner, '原联系人', '13800000006');
+        $project = $this->project($owner, $oldCustomer, [$oldContact->id]);
+        $customer = $this->customer($owner, address: '武汉市武昌区');
+        $duplicate = $this->contact($customer, $owner, '同名联系人', null);
+        $this->travel(1)->seconds();
+        $selected = $this->contact($customer, $owner, '同名联系人', null);
+        $this->travel(1)->seconds();
+        $disabled = $this->contact($customer, $owner, '已停用联系人', null);
+        $disabled->update(['payload' => [...$disabled->payload, 'status' => '停用']]);
+
+        $this->actingAs($owner)->getJson('/relation-options?'.http_build_query([
+            'source_object' => 'project',
+            'field' => 'customer_contact_ids',
+            'editing_record' => $project->id,
+            'context' => ['customer_id' => $customer->id],
+        ]))->assertOk()
+            ->assertJsonCount(2, 'items')
+            ->assertJsonPath('items.0.id', $selected->id)
+            ->assertJsonPath('items.0.meta.customer_id', $customer->id)
+            ->assertJsonPath('items.0.meta.name', '同名联系人')
+            ->assertJsonPath('items.1.id', $duplicate->id);
+
+        $this->actingAs($owner)->post('/records/'.$project->id, [
+            '_method' => 'put',
+            'payload' => [
+                ...$project->payload,
+                'customer_id' => $customer->id,
+                'customer_contact_ids' => [$selected->id],
+                'customer_profile' => $this->profile($customer->id, $customer->payload['address'], contacts: [
+                    ['id' => $selected->id, 'name' => '同名联系人', 'phone' => ''],
+                ]),
+            ],
+        ])->assertSessionHasNoErrors()->assertRedirect('/objects/project');
+
+        $saved = $project->fresh()->payload;
+        $this->assertSame($customer->id, $saved['customer_id']);
+        $this->assertSame([$selected->id], $saved['customer_contact_ids']);
+        $this->assertSame($selected->id, $saved['_snapshots']['customer_contact_ids'][0]['id']);
+        $this->assertSame($oldContact->payload, $oldContact->fresh()->payload);
+        $this->assertSame($duplicate->payload, $duplicate->fresh()->payload);
+        $this->assertSame($selected->payload, $selected->fresh()->payload);
+        $this->assertSame(4, $this->object('customer_contact')->records()->count());
+        $this->assertFalse(AuditLog::where('action', 'project.customer_contact.update')->exists());
+    }
+
+    public function test_switching_customer_rejects_a_contact_from_the_old_customer_even_when_identity_matches(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $oldCustomer = $this->customer($owner);
+        $oldContact = $this->contact($oldCustomer, $owner, '联系人甲', '13800000007');
+        $project = $this->project($owner, $oldCustomer, [$oldContact->id]);
+        $customer = $this->customer($owner, address: '武汉市武昌区');
+        $this->contact($customer, $owner, '联系人甲', '13800000007');
+
+        $this->actingAs($owner)->putJson('/records/'.$project->id, [
+            'payload' => [
+                ...$project->payload,
+                'customer_id' => $customer->id,
+                'customer_profile' => $this->profile($customer->id, $customer->payload['address'], contacts: [
+                    ['id' => $oldContact->id, 'name' => '联系人甲', 'phone' => '13800000007'],
+                ]),
+            ],
+        ])->assertUnprocessable()->assertJsonValidationErrors([
+            'payload.customer_profile.contacts' => '所选联系人不属于当前客户。',
+        ]);
+
+        $this->assertSame($project->payload, $project->fresh()->payload);
+        $this->assertSame($oldContact->payload, $oldContact->fresh()->payload);
+    }
+
+    public function test_manually_editing_a_selected_contact_still_updates_its_phone(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $customer = $this->customer($owner);
+        $contact = $this->contact($customer, $owner, '联系人甲', null);
+        $project = $this->project($owner, $customer, [$contact->id]);
+
+        $this->actingAs($owner)->putJson('/records/'.$project->id, [
+            'payload' => [
+                ...$project->payload,
+                'customer_profile' => $this->profile($customer->id, contacts: [
+                    ['id' => $contact->id, 'name' => '联系人甲', 'phone' => '13800000008'],
+                ]),
+            ],
+        ])->assertOk();
+
+        $this->assertSame([$contact->id], $project->fresh()->payload['customer_contact_ids']);
+        $this->assertSame('13800000008', $contact->fresh()->payload['phone']);
+    }
+
     public function test_removing_contact_from_project_only_unlinks_it_from_that_project(): void
     {
         $business = $this->userWithRole('business', '业务员甲');
@@ -336,7 +430,7 @@ class ProjectCustomerInlineSyncTest extends TestCase
         ]);
     }
 
-    private function contact(ObjectRecord $customer, User $creator, string $name, string $phone): ObjectRecord
+    private function contact(ObjectRecord $customer, User $creator, string $name, ?string $phone): ObjectRecord
     {
         return ObjectRecord::query()->create([
             'business_object_id' => $this->object('customer_contact')->id,

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { columnOrderStorageKey, columnWidthStorageKey } from '../../Components/objectGridColumnState';
 import Index, { objectListHref, recordListHrefForObject } from './Index';
@@ -535,6 +535,121 @@ describe('project customer contact choices', () => {
             }),
             expect.objectContaining({ preserveScroll: true }),
         ));
+    });
+
+    it.each([
+        ['keeps', false, false],
+        ['removes', true, false],
+        ['removes during preview', true, true],
+    ])('%s the new customer’s first available contact when saving an edited project', async (_, removeDefault, changeDuringPreview) => {
+        const project = {
+            id: 'project-1',
+            code: 'PRJ-001',
+            title: '演示项目',
+            payload: { name: '演示项目', customer_id: 'customer-a', customer_contact_ids: ['contact-a'] },
+            display: { customer_id: '甲客户', customer_contact_ids: ['甲联系人'] },
+            customer: { id: 'customer-a', name: '甲客户' },
+            contacts: [{ id: 'contact-a', name: '甲联系人', phone: '13800000000' }],
+        };
+        const first = { id: 'contact-b', name: '乙联系人', phone: '13900000000' };
+        const searchUrl = '/relation-options?source_object=project&field=customer_contact_ids&editing_record=project-1';
+        let resolveContacts;
+        const response = new Promise((resolve) => {
+            resolveContacts = resolve;
+        });
+        const request = vi.spyOn(globalThis, 'fetch')
+            .mockReturnValueOnce(response)
+            .mockResolvedValue({ ok: true, json: async () => ({ conflicts: [] }) });
+        window.history.replaceState({}, '', '/objects/project?mode=edit&record=project-1');
+        render(
+            <Index
+                currentObject={{
+                    id: 3, key: 'project', group: '业务', label: '项目主档',
+                    fields: [
+                        { key: 'name', label: '项目名称', type: 'text' },
+                        { key: 'customer_id', label: '客户', type: 'relation' },
+                        { key: 'customer_contact_ids', label: '客户联系人', type: 'multirelation' },
+                    ],
+                }}
+                records={{ data: [project] }}
+                can={{ update: true, manage_customers: true }}
+                relationOptions={{
+                    customer_id: { items: [{ id: 'customer-a', label: '甲客户' }, { id: 'customer-b', label: '乙客户' }] },
+                    customer_contact_ids: {
+                        items: [{ id: 'contact-a', label: '甲联系人', meta: { customer_id: 'customer-a' } }],
+                        search_url: searchUrl,
+                    },
+                }}
+                selectedRecordId={project.id}
+            />,
+        );
+
+        const editor = within(await screen.findByRole('dialog', { name: /PRJ-001/ }));
+        expect(editor.getByLabelText('联系人姓名*')).toHaveValue('甲联系人');
+        const save = editor.getByRole('button', { name: '保存' });
+        fireEvent.change(editor.getByLabelText('客户名称*'), { target: { value: '乙客户' } });
+        expect(editor.getByLabelText('联系人姓名*')).toHaveValue('甲联系人');
+        expect(request).not.toHaveBeenCalled();
+        fireEvent.click(editor.getByRole('button', { name: /乙客户/ }));
+        await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+        const options = new URL(request.mock.calls[0][0], window.location.origin);
+        expect(options.searchParams.get('context[customer_id]')).toBe('customer-b');
+        expect(options.searchParams.get('field')).toBe('customer_contact_ids');
+        expect(save).toBeDisabled();
+        fireEvent.submit(save.form);
+        expect(request).toHaveBeenCalledTimes(1);
+        fireEvent.change(editor.getByLabelText('项目名称'), { target: { value: '已修改的项目' } });
+
+        resolveContacts({
+            ok: true,
+            json: async () => ({
+                items: [
+                    { id: first.id, label: first.name, meta: { customer_id: 'customer-b', name: first.name, phone: first.phone } },
+                    { id: 'contact-c', label: '另一联系人', meta: { customer_id: 'customer-b', name: '另一联系人' } },
+                ],
+            }),
+        });
+        expect(await editor.findByDisplayValue(first.name)).toBeInTheDocument();
+        expect(editor.getByLabelText('手机号')).toHaveValue(first.phone);
+        expect(editor.queryByText(/甲联系人/)).not.toBeInTheDocument();
+        expect(editor.getByRole('button', { name: /^乙联系人/ })).toBeInTheDocument();
+        expect(inertia.post).not.toHaveBeenCalled();
+        let finishPreview;
+        if (changeDuringPreview) {
+            request.mockReturnValueOnce(new Promise((resolve) => { finishPreview = resolve; }));
+            fireEvent.click(save);
+            expect(save).toBeDisabled();
+        }
+        if (removeDefault) {
+            fireEvent.click(editor.getByRole('button', { name: '移除联系人 乙联系人' }));
+            expect(editor.queryByLabelText('联系人姓名*')).not.toBeInTheDocument();
+        }
+        if (changeDuringPreview) {
+            await act(async () => finishPreview({ ok: true, json: async () => ({ conflicts: [] }) }));
+            expect(inertia.post).not.toHaveBeenCalled();
+            expect(save).toBeEnabled();
+        }
+
+        fireEvent.click(save);
+        await waitFor(() => expect(inertia.post).toHaveBeenCalledTimes(1));
+        const contacts = removeDefault ? [] : [first];
+        expect(request).toHaveBeenCalledTimes(changeDuringPreview ? 3 : 2);
+        const [previewUrl, previewOptions] = request.mock.calls.at(-1);
+        expect(previewUrl).toBe('/project-customer-profile/preview');
+        expect(JSON.parse(previewOptions.body)).toMatchObject({ customer_id: 'customer-b', contacts });
+        expect(inertia.post).toHaveBeenCalledWith(
+            expect.stringContaining('/records/project-1?'),
+            expect.objectContaining({
+                _method: 'put',
+                payload: expect.objectContaining({
+                    name: '已修改的项目',
+                    customer_id: 'customer-b',
+                    customer_contact_ids: contacts.map((contact) => contact.id),
+                    customer_profile: expect.objectContaining({ customer_id: 'customer-b', contacts }),
+                }),
+            }),
+            expect.objectContaining({ forceFormData: true }),
+        );
     });
 
     it('shows no contact candidates before a customer is selected', async () => {

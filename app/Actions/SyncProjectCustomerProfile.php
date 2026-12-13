@@ -8,7 +8,6 @@ use App\Models\ObjectRecord;
 use App\Models\User;
 use App\Support\ProjectVisibility;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
 
 class SyncProjectCustomerProfile
@@ -206,14 +205,19 @@ class SyncProjectCustomerProfile
 
         return collect($contacts)
             ->map(function (array $contact) use ($customer, $user, $writer, $contactObject, $existingContacts): string {
-                $identityMatch = $this->contactByIdentity($existingContacts, $contact['name'], $contact['phone']);
                 $selected = $contact['id'] ? $existingContacts->firstWhere('id', $contact['id']) : null;
                 if ($contact['id'] && ! $selected) {
                     throw ValidationException::withMessages([
                         'payload.customer_profile.contacts' => '所选联系人不属于当前客户。',
                     ]);
                 }
-                $resolved = $identityMatch ?? $selected;
+                if ($selected && $this->matchesContactIdentity($selected, $contact)) {
+                    return $selected->id;
+                }
+
+                $resolved = $existingContacts->first(
+                    fn (ObjectRecord $record): bool => $this->matchesContactIdentity($record, $contact),
+                ) ?? $selected;
 
                 if (! $resolved) {
                     $resolved = $writer->handle(
@@ -248,8 +252,7 @@ class SyncProjectCustomerProfile
         $before = $record->payload ?? [];
         if ($this->visibility->hasGlobalBusinessView($user)
             && ! $this->visibility->allowsRecordWrite($user, $record)) {
-            abort_unless($this->text($before['name'] ?? $record->title) === $contact['name']
-                && $this->text($before['phone'] ?? '') === $contact['phone'], 403, '该联系人资料为只读。');
+            abort_unless($this->matchesContactIdentity($record, $contact), 403, '该联系人资料为只读。');
 
             return;
         }
@@ -269,12 +272,11 @@ class SyncProjectCustomerProfile
         ]);
     }
 
-    private function contactByIdentity(Collection $contacts, string $name, string $phone): ?ObjectRecord
+    /** @param array{id: string|null, name: string, phone: string} $contact */
+    private function matchesContactIdentity(ObjectRecord $record, array $contact): bool
     {
-        return $contacts->first(
-            fn (ObjectRecord $contact): bool => $this->text($contact->payload['name'] ?? $contact->title) === $name
-                && $this->text($contact->payload['phone'] ?? '') === $phone,
-        );
+        return $this->text($record->payload['name'] ?? $record->title) === $contact['name']
+            && $this->text($record->payload['phone'] ?? '') === $contact['phone'];
     }
 
     /**
