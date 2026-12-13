@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\AuditLog;
 use App\Models\BusinessObject;
 use App\Models\ObjectRecord;
 use App\Models\Role;
@@ -167,6 +168,135 @@ class ProjectCustomerInlineSyncTest extends TestCase
         $this->assertSame($customer->id, $project->fresh()->payload['customer_id']);
     }
 
+    public function test_finance_form_saves_amounts_without_reassigning_a_legacy_contact(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $finance = $this->userWithRole('finance', '财务甲');
+        $customer = $this->customer($owner);
+        $other = $this->customer($owner, address: '武汉市武昌区');
+        $contact = $this->contact($other, $owner, '历史联系人', '13800000003');
+        $project = $this->project($owner, $customer, [$contact->id]);
+
+        $this->actingAs($finance)->post('/records/'.$project->id, [
+            '_method' => 'put',
+            'payload' => [...$project->payload, 'occurred_amount' => '1200.50', 'signed_weight' => '24.75'],
+        ])->assertSessionHasNoErrors()->assertRedirect('/objects/project');
+
+        $saved = $project->fresh()->payload;
+        $this->assertSame(1200.5, $saved['occurred_amount']);
+        $this->assertSame(24.75, $saved['signed_weight']);
+        $this->assertSame($customer->id, $saved['customer_id']);
+        $this->assertSame([$contact->id], $saved['customer_contact_ids']);
+        $this->assertSame($project->payload['_snapshots'], $saved['_snapshots']);
+        $this->assertSame($other->id, $contact->fresh()->payload['customer_id']);
+
+        $audit = AuditLog::where('subject_id', $project->id)->where('action', 'object.update')->sole();
+        $this->assertSame($finance->id, $audit->user_id);
+        $this->assertSame(1200.5, $audit->payload['changes']['occurred_amount']['after']);
+        $this->assertArrayNotHasKey('customer_id', $audit->payload['changes']);
+        $this->assertArrayNotHasKey('customer_contact_ids', $audit->payload['changes']);
+    }
+
+    public function test_finance_intake_can_edit_a_project_without_a_customer_but_must_select_one_when_creating(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $finance = $this->userWithRole('finance', '财务甲');
+        $finance->roles()->attach(Role::where('name', 'finance_intake')->firstOrFail());
+        $project = $this->project($owner, null);
+
+        $this->actingAs($finance)->post('/records/'.$project->id, [
+            '_method' => 'put',
+            'payload' => [...$project->payload, 'first_shipment_date' => '2026-09-23', 'unpaid_amount' => '0'],
+        ])->assertSessionHasNoErrors()->assertRedirect('/objects/project');
+
+        $saved = $project->fresh()->payload;
+        $this->assertSame('2026-09-23', $saved['first_shipment_date']);
+        $this->assertSame(0, $saved['unpaid_amount']);
+        $this->assertNull($saved['customer_id']);
+        $this->assertSame(0, $this->object('customer')->records()->count());
+        $this->postJson('/objects/'.$this->object('project')->id, [
+            'payload' => $project->payload,
+        ])->assertUnprocessable()->assertJsonValidationErrors(['payload.customer_id' => '请选择客户名称。']);
+    }
+
+    public function test_finance_partial_updates_ignore_protected_fields_and_still_validate_amounts_and_dates(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $finance = $this->userWithRole('finance', '财务甲');
+        $customer = $this->customer($owner);
+        $contact = $this->contact($customer, $owner, '联系人甲', '13800000004');
+        $project = $this->project($owner, null);
+        $project->update(['payload' => [...$project->payload, 'weight' => '1.234', 'contract_amount' => '42.567']]);
+        $url = '/records/'.$project->id;
+
+        $this->actingAs($finance)->putJson($url, [
+            'payload' => ['first_shipment_date' => '2026-09-23', 'paid_amount' => 55.25],
+        ])->assertOk();
+        $this->putJson($url, [
+            'payload' => [
+                'paid_amount' => 75.25,
+                'name' => '越权修改',
+                'business_owner_user_id' => (string) $finance->id,
+                'customer_id' => $customer->id,
+                'customer_contact_ids' => [$contact->id],
+            ],
+        ])->assertOk();
+        $saved = $project->fresh()->payload;
+        $this->assertSame('2026-09-23', $saved['first_shipment_date']);
+        $this->assertSame(75.25, $saved['paid_amount']);
+        $this->assertSame('1.234', $saved['weight']);
+        $this->assertSame('42.567', $saved['contract_amount']);
+        $this->assertSame($project->title, $saved['name']);
+        $this->assertSame((string) $owner->id, $saved['business_owner_user_id']);
+        $this->assertNull($saved['customer_id']);
+        $this->assertSame([], $saved['customer_contact_ids']);
+
+        $this->putJson($url, ['payload' => ['paid_amount' => '非法金额']])
+            ->assertUnprocessable()->assertJsonValidationErrors('payload.paid_amount');
+        $this->putJson($url, ['payload' => ['paid_amount' => 99, 'last_shipment_date' => '2026-09-22']])
+            ->assertUnprocessable()->assertJsonValidationErrors('payload.last_shipment_date');
+        $this->assertSame($saved, $project->fresh()->payload);
+    }
+
+    public function test_missing_inline_customer_name_has_a_chinese_message_at_preview_and_save(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $project = $this->project($owner, $this->customer($owner));
+        $profile = [...$this->profile(), 'name' => ' '];
+
+        $this->actingAs($owner)->postJson('/project-customer-profile/preview', $profile)
+            ->assertUnprocessable()->assertJsonValidationErrors(['name' => '请填写客户名称。']);
+        $this->putJson('/records/'.$project->id, [
+            'payload' => [...$project->payload, 'customer_profile' => $profile],
+        ])->assertUnprocessable()->assertJsonValidationErrors(['payload.customer_profile.name' => '请填写客户名称。']);
+        $this->assertSame($project->payload, $project->fresh()->payload);
+    }
+
+    public function test_business_and_admin_still_require_customer_and_project_names_and_reject_mismatched_contacts(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $customer = $this->customer($owner);
+        $other = $this->customer($owner, address: '武汉市武昌区');
+        $contact = $this->contact($other, $owner, '其他客户的联系人', '13800000005');
+        $project = $this->project($owner, $customer);
+        $url = '/records/'.$project->id;
+
+        foreach ([$owner, $this->userWithRole('admin', '管理员')] as $editor) {
+            $this->actingAs($editor)->putJson($url, [
+                'payload' => [...$project->payload, 'customer_id' => '', 'name' => ''],
+            ])->assertUnprocessable()->assertJsonValidationErrors([
+                'payload.customer_id' => '请选择客户名称。',
+                'payload.name' => '请填写项目名称。',
+            ]);
+            $this->putJson($url, [
+                'payload' => [...$project->payload, 'customer_contact_ids' => [$contact->id]],
+            ])->assertUnprocessable()->assertJsonValidationErrors([
+                'payload.customer_contact_ids' => '客户联系人必须属于当前选择的客户。',
+            ]);
+        }
+        $this->assertSame($project->payload, $project->fresh()->payload);
+    }
+
     /** @return array<string, mixed> */
     private function profile(
         ?string $customerId = null,
@@ -217,7 +347,7 @@ class ProjectCustomerInlineSyncTest extends TestCase
         ]);
     }
 
-    private function project(User $owner, ObjectRecord $customer, array $contactIds = []): ObjectRecord
+    private function project(User $owner, ?ObjectRecord $customer, array $contactIds = []): ObjectRecord
     {
         return ObjectRecord::query()->create([
             'business_object_id' => $this->object('project')->id,
@@ -226,7 +356,7 @@ class ProjectCustomerInlineSyncTest extends TestCase
             'created_by' => $owner->id,
             'payload' => [
                 'name' => '联系人解绑项目',
-                'customer_id' => $customer->id,
+                'customer_id' => $customer?->id,
                 'customer_contact_ids' => $contactIds,
                 'business_owner_user_id' => (string) $owner->id,
             ],

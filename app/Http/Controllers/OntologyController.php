@@ -368,8 +368,8 @@ class OntologyController extends Controller
     {
         $object = $record->businessObject;
         abort_unless($this->workspace->allowsDirectObjectAccess($object), 404);
-        abort_unless($request->user()->canDo("object.{$object->key}.update")
-            && $this->workspace->writableFieldKeys($object, $request->user()) !== [], 403);
+        $writableKeys = $this->workspace->writableFieldKeys($object, $request->user());
+        abort_unless($request->user()->canDo("object.{$object->key}.update") && $writableKeys !== [], 403);
         abort_unless($this->projectVisibility->allowsRecordWrite($request->user(), $record), 403);
         if ($object->key === 'project') {
             abort_unless($this->projectVisibility->allowsProjectUpdate($request->user(), $record), 403);
@@ -377,17 +377,18 @@ class OntologyController extends Controller
 
         $contractBatch = $this->projectContractBatch($request, $object, $record);
         $customerProfile = $this->projectCustomerProfileData($request, $object);
-        $payload = $this->applySystemPayload(
+        $financeOnly = $object->key === 'project'
+            && $this->workspace->isFinance($request->user())
+            && ! in_array('customer_id', $writableKeys, true)
+            && $customerProfile === null && $contractBatch === null
+            && Arr::hasAny((array) $request->input('payload'), $writableKeys);
+        $submitted = $this->validatePayload(
+            $request,
             $object,
-            $this->scopeWritablePayload(
-                $object,
-                $this->validatePayload($request, $object, $record->payload ?? []),
-                $record->payload ?? [],
-                $request->user(),
-            ),
-            $request->user(),
+            $record->payload ?? [],
+            $financeOnly ? $writableKeys : null,
         );
-        DB::transaction(function () use ($record, $object, $payload, $customerProfile, $contractBatch, $writer, $request): void {
+        DB::transaction(function () use ($record, $object, $submitted, $financeOnly, $customerProfile, $contractBatch, $writer, $request): void {
             $this->relations->lockReferenceGraph();
             if (in_array($object->key, [], true)) {
                 BusinessObject::query()->whereKey($object->id)->lockForUpdate()->firstOrFail();
@@ -395,6 +396,11 @@ class OntologyController extends Controller
             $lockedRecord = ObjectRecord::query()->lockForUpdate()->findOrFail($record->id);
             abort_unless($this->projectVisibility->allowsRecordWrite($request->user(), $lockedRecord), 403);
             $oldPayload = $lockedRecord->payload ?? [];
+            $payload = $this->applySystemPayload(
+                $object,
+                $this->scopeWritablePayload($object, $submitted, $oldPayload, $request->user()),
+                $request->user(),
+            );
             $payload = $this->mergeReadonlyPayload($object, $payload, $oldPayload);
             if ($object->key === 'project' && in_array('other_attachments', $this->workspace->writableFieldKeys($object, $request->user()), true)) {
                 $payload['other_attachments'] = [
@@ -415,6 +421,9 @@ class OntologyController extends Controller
                 $payload['customer_contact_ids'] = $customerResult['contact_ids'];
             }
             $payload = $writer->normalizePayload($object, $payload, $oldPayload, $request->user());
+            if ($financeOnly) {
+                $payload = array_replace($oldPayload, array_intersect_key($payload, $submitted));
+            }
             if ($object->key === 'project' && array_key_exists('_statement_order', $oldPayload)) {
                 $payload['_statement_order'] = $oldPayload['_statement_order'];
             }
@@ -435,6 +444,7 @@ class OntologyController extends Controller
                 $relationPayload,
                 $request->user(),
                 $oldPayload,
+                allowUnchangedContactMismatch: $financeOnly,
             );
             $this->relations->validateItemRelations(
                 $object,
@@ -1116,8 +1126,13 @@ class OntologyController extends Controller
         return $text;
     }
 
-    private function validatePayload(Request $request, BusinessObject $object, array $existingPayload = []): array
-    {
+    /** @param  list<string>|null  $financeFields */
+    private function validatePayload(
+        Request $request,
+        BusinessObject $object,
+        array $existingPayload = [],
+        ?array $financeFields = null,
+    ): array {
         if ($object->key === 'contract') {
             $inputPayload = (array) $request->input('payload', []);
             $request->merge(['payload' => $this->projectFinance->fillContractProjectDefaults($inputPayload, $existingPayload)]);
@@ -1153,6 +1168,9 @@ class OntologyController extends Controller
         $fileFields = [];
         $readonlyFields = [];
         $fields = collect($object->fields ?? []);
+        if ($financeFields !== null) {
+            $fields = $fields->whereInStrict('key', $financeFields);
+        }
         $itemFields = $fields->filter(fn (array $field) => ($field['scope'] ?? null) === 'item')->values();
         $commonFields = $fields->reject(fn (array $field) => ($field['scope'] ?? null) === 'item');
 
@@ -1229,6 +1247,10 @@ class OntologyController extends Controller
             'payload.items.*.*.min' => '明细数值不能小于 :min。',
             'payload.items.*.*.date' => '明细日期格式不正确。',
         ];
+        if ($object->key === 'project') {
+            $messages['payload.customer_id.required'] = '请选择客户名称。';
+            $messages['payload.name.required'] = '请填写项目名称。';
+        }
         $payload = $request->validate($rules, $messages)['payload'] ?? [];
         if ($itemFields->isNotEmpty()) {
             $existingIds = collect($existingPayload['items'] ?? [])->pluck('id')->filter()->all();
@@ -1335,7 +1357,11 @@ class OntologyController extends Controller
             'payload.customer_profile' => ['required', 'array'],
             ...PreviewProjectCustomerProfileRequest::profileRules('payload.customer_profile.'),
         ];
-        $validated = Validator::make($request->all(), $rules)->validate();
+        $validated = Validator::make(
+            $request->all(),
+            $rules,
+            PreviewProjectCustomerProfileRequest::profileMessages('payload.customer_profile.'),
+        )->validate();
 
         return PreviewProjectCustomerProfileRequest::normalizeProfile(
             data_get($validated, 'payload.customer_profile', []),

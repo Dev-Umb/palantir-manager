@@ -20,6 +20,18 @@ class PreviewProjectCustomerProfileRequest extends FormRequest
         return self::profileRules();
     }
 
+    /** @return array<string, string> */
+    public function messages(): array
+    {
+        return self::profileMessages();
+    }
+
+    /** @return array<string, string> */
+    public static function profileMessages(string $prefix = ''): array
+    {
+        return ["{$prefix}name.required" => '请填写客户名称。'];
+    }
+
     /** @return array<string, array<int, string>> */
     public static function profileRules(string $prefix = ''): array
     {

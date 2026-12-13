@@ -540,6 +540,7 @@ class ObjectRelations
         array $payload,
         ?User $user = null,
         array $existingPayload = [],
+        bool $allowUnchangedContactMismatch = false,
     ): void {
         $errors = [];
 
@@ -628,6 +629,12 @@ class ObjectRelations
 
             if ($object->key === 'project' && $field['key'] === 'customer_contact_ids') {
                 $customerId = $payload['customer_id'] ?? null;
+                if ($allowUnchangedContactMismatch
+                    && $customerId === ($existingPayload['customer_id'] ?? null)
+                    && $value === ($existingPayload['customer_contact_ids'] ?? null)) {
+                    continue;
+                }
+
                 $mismatched = $records->first(
                     fn (ObjectRecord $contact) => ($contact->payload['customer_id'] ?? null) !== $customerId,
                 );
