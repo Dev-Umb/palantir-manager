@@ -189,6 +189,9 @@ class BusinessWorkspace
             if ($creating && $object->key === 'project' && $field['key'] === 'business_owner_user_id') {
                 $field['required'] = true;
             }
+            if ($object->key === 'project' && $field['key'] === 'customer_id') {
+                $field['required'] = false;
+            }
             $field['allow_year'] = $object->key === 'project' && $field['key'] === 'first_shipment_date';
             $intrinsicallyReadonly = ($field['readonly'] ?? false)
                 || in_array($field['type'] ?? null, ['readonly', 'lookup', 'derived'], true);

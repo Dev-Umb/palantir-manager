@@ -104,6 +104,7 @@ export function scopedRelationOptions(relationOptions = {}, payload = {}, displa
         ...withContext,
         customer_contact_ids: {
             ...withContext.customer_contact_ids,
+            ...(!customerId ? { search_url: '' } : {}),
             items,
             selectedItems,
         },

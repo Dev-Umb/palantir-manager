@@ -11,6 +11,7 @@ import 'business_flow_test.dart' show TestApi, useBusinessPhone;
 
 class ContactApi extends TestApi {
   bool failWrite = false, conflict = false, readOnlyCustomer = false;
+  bool withoutCustomer = false;
   final requests = <Map<String, dynamic>>[];
   @override
   Future<Map<String, dynamic>> page(
@@ -36,6 +37,11 @@ class ContactApi extends TestApi {
           ],
         },
       };
+      if (!Uri.parse(path).queryParameters.containsKey('record')) {
+        result['selectedRecord'] = null;
+        return result;
+      }
+      if (withoutCustomer) return result;
       final r = result['selectedRecord'] as Map<String, dynamic>;
       r['customer'] = {
         'id': 'c1',
@@ -63,6 +69,7 @@ class ContactApi extends TestApi {
   }) async {
     requests.add({'path': path, 'body': jsonDecode(jsonEncode(body))});
     if (path.endsWith('/preview')) {
+      if (body['name'] == '') throw ApiFailure('请填写客户名称。');
       return {
         'conflicts': conflict
             ? [
@@ -138,6 +145,119 @@ class YearApi extends ContactApi {
 }
 
 void main() {
+  testWidgets('new project can leave customer blank without a preview', (
+    tester,
+  ) async {
+    useBusinessPhone(tester);
+    final api = ContactApi();
+    addTearDown(api.dispose);
+    await tester.pumpWidget(
+      MaterialApp(theme: appTheme(), home: const Scaffold()),
+    );
+    final saved = Navigator.of(tester.element(find.byType(Scaffold)))
+        .push(MaterialPageRoute<bool>(builder: (_) => ProjectEditor(api: api)));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, '项目名称'), '无客户项目');
+    await tester.tap(find.text('客户联系人').first);
+    await tester.pumpAndSettle();
+    expect(find.text('客户名称 *'), findsNothing);
+    await tester.enterText(find.widgetWithText(TextFormField, '客户名称'), '   ');
+    await tester.tap(find.text('保存修改'));
+    await tester.pumpAndSettle();
+    expect(api.requests.single['path'], '/objects/project');
+    expect(find.byType(ProjectEditor), findsNothing);
+    expect(await saved, isTrue);
+    final payload = mapOf(mapOf(api.requests.single['body'])['payload']);
+    expect(payload['name'], '无客户项目');
+    expect(payload.containsKey('customer_profile'), isFalse);
+    expect(payload['customer_id'], isNull);
+    expect(payload['customer_contact_ids'], isEmpty);
+  });
+
+  testWidgets(
+    'clearing a linked customer removes only the project links without a preview',
+    (tester) async {
+      final api = ContactApi()..failWrite = true;
+      await editor(tester, api);
+      await tester.tap(find.text('客户联系人').first);
+      await tester.pumpAndSettle();
+      expect(find.text('原联系人'), findsWidgets);
+      await tester.tap(find.text('清空项目客户'));
+      await tester.pumpAndSettle();
+      expect(find.text('样例客户'), findsNothing);
+      expect(find.text('武汉'), findsNothing);
+      expect(find.text('原联系人'), findsNothing);
+      expect(find.byKey(const ValueKey('relation-选择已有联系人')), findsNothing);
+      await tester.tap(find.text('保存修改'));
+      await tester.pumpAndSettle();
+      expect(api.requests.single['path'], '/records/p1');
+      final payload = mapOf(mapOf(api.requests.single['body'])['payload']);
+      expect(payload.containsKey('customer_profile'), isFalse);
+      expect(payload.containsKey('customer_id'), isTrue);
+      expect(payload['customer_id'], isNull);
+      expect(payload['customer_contact_ids'], isEmpty);
+      expect(payload['unpaid_amount'], -50000);
+      expect(find.text('原联系人'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'partial customer data still requires a name and keeps the draft',
+    (tester) async {
+      final api = ContactApi()..withoutCustomer = true;
+      await editor(tester, api);
+      await tester.tap(find.text('客户联系人').first);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextFormField, '客户地址'), '武汉');
+      await tester.tap(find.text('保存修改'));
+      await tester.pumpAndSettle();
+      expect(api.requests.single['path'], '/project-customer-profile/preview');
+      expect(find.text('请填写客户名称。'), findsWidgets);
+      expect(find.text('武汉'), findsOneWidget);
+    },
+  );
+
+  testWidgets('project detail only links to a real customer', (tester) async {
+    useBusinessPhone(tester);
+    final api = ContactApi();
+    addTearDown(api.dispose);
+    for (final absent in [false, true]) {
+      api.withoutCustomer = absent;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ProjectDetail(key: ValueKey(absent), api: api, id: 'p1'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('客户与联系人'), findsOneWidget);
+      expect(find.text('查看客户与电话 →'), absent ? findsNothing : findsOneWidget);
+    }
+  });
+
+  test('empty draft rows are blank while populated contact fields require a customer', () {
+    expect(
+      hasProjectCustomerDetails({
+        'contacts': [
+          {'name': ' ', 'phone': ''},
+        ],
+      }),
+      isFalse,
+    );
+    for (final field in ['id', 'name', 'phone']) {
+      expect(
+        hasProjectCustomerDetails({
+          'contacts': [
+            {field: 'x'},
+          ],
+        }),
+        isTrue,
+      );
+    }
+    for (final field in ['customer_id', 'level', 'customer_nature']) {
+      expect(hasProjectCustomerDetails({field: 'x'}), isTrue);
+    }
+  });
+
   testWidgets(
     'year edit preserves raw precision, full dates and draft on save failure',
     (tester) async {

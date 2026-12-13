@@ -477,6 +477,105 @@ describe('project customer contact choices', () => {
         vi.restoreAllMocks();
     });
 
+    function renderCustomerForm(project = null) {
+        window.history.replaceState({}, '', project ? '/objects/project?mode=edit&record=project-1' : '/objects/project?mode=create');
+        render(
+            <Index
+                currentObject={{
+                    id: 3, key: 'project', group: '业务', label: '项目',
+                    fields: [
+                        { key: 'name', label: '项目名称', type: 'text', required: true },
+                        { key: 'customer_id', label: '客户名称', type: 'relation' },
+                        { key: 'customer_contact_ids', label: '客户联系人', type: 'multirelation' },
+                    ],
+                }}
+                records={{ data: project ? [project] : [] }}
+                can={{ create: true, update: true, manage_customers: true }}
+                relationOptions={{}}
+                selectedRecordId={project?.id}
+            />,
+        );
+        const dialog = within(screen.getByRole('dialog'));
+        const name = dialog.getByLabelText('项目名称*');
+        fireEvent.change(name, { target: { value: '演示项目' } });
+        return { dialog, save: dialog.getByRole('button', { name: project ? '保存' : '新建项目' }) };
+    }
+
+    it.each([
+        ['new project', null],
+        ['edited project', { id: 'project-1', code: 'PRJ-001', payload: { name: '原项目', customer_id: '', customer_contact_ids: [] }, display: {} }],
+    ])('saves a %s without sending an empty customer profile or checking for conflicts', (_, project) => {
+        const request = vi.spyOn(globalThis, 'fetch');
+        const { dialog, save } = renderCustomerForm(project);
+        expect(dialog.getByLabelText('客户名称')).not.toBeRequired();
+        if (!project) {
+            fireEvent.change(dialog.getByLabelText('客户地址'), { target: { value: '  ' } });
+            fireEvent.click(dialog.getByRole('button', { name: '添加联系人行' }));
+        }
+        fireEvent.click(save);
+        expect(request).not.toHaveBeenCalled();
+        expect(inertia.post.mock.calls[0][1].payload).toEqual({ name: '演示项目', customer_id: '', customer_contact_ids: [] });
+    });
+
+    it('preserves the selected customer and contacts if only project details change', () => {
+        const request = vi.spyOn(globalThis, 'fetch');
+        const { save } = renderCustomerForm({
+            id: 'project-1', code: 'PRJ-001', display: {},
+            payload: { name: '原项目', customer_id: 'customer-a', customer_contact_ids: ['contact-a'] },
+            customer: { id: 'customer-a', name: '甲客户' },
+            contacts: [{ id: 'contact-a', name: '甲联系人' }],
+        });
+        fireEvent.click(save);
+        expect(request).not.toHaveBeenCalled();
+        expect(inertia.post.mock.calls[0][1].payload).toEqual({
+            name: '演示项目', customer_id: 'customer-a', customer_contact_ids: ['contact-a'],
+        });
+    });
+
+    it.each(['create', 'edit'])('clears the customer and discards a late preview before saving on %s', async (mode) => {
+        let resolvePreview;
+        const request = vi.spyOn(globalThis, 'fetch').mockReturnValue(new Promise((resolve) => { resolvePreview = resolve; }));
+        const { dialog, save } = renderCustomerForm(mode === 'edit' ? {
+            id: 'project-1', code: 'PRJ-001', title: '原项目',
+            payload: {
+                name: '原项目', customer_id: 'customer-a', customer_contact_ids: ['contact-a'],
+                customer_address: '旧地址', customer_level: 'A', customer_nature: '私企',
+            },
+            display: {},
+            customer: { id: 'customer-a', name: '甲客户' },
+            contacts: [{ id: 'contact-a', name: '甲联系人', phone: '13800000000' }],
+        } : null);
+        if (mode === 'create') fireEvent.change(dialog.getByLabelText('客户名称'), { target: { value: '甲客户' } });
+        fireEvent.change(dialog.getByLabelText('客户地址'), { target: { value: '甲地址' } });
+        fireEvent.click(save);
+        expect(save).toBeDisabled();
+        fireEvent.click(dialog.getByRole('button', { name: '清空客户' }));
+        expect(request.mock.calls[0][1].signal.aborted).toBe(true);
+        await act(async () => resolvePreview({ ok: true, json: async () => ({ conflicts: [] }) }));
+        expect(inertia.post).not.toHaveBeenCalled();
+        expect(dialog.getByLabelText('客户名称')).toHaveValue('');
+        expect(dialog.getByLabelText('客户地址')).toHaveValue('');
+        expect(dialog.queryByDisplayValue('甲联系人')).not.toBeInTheDocument();
+        fireEvent.click(save);
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(inertia.post.mock.calls[0][1].payload).toEqual({ name: '演示项目', customer_id: '', customer_contact_ids: [] });
+    });
+
+    it.each([['客户地址', '甲地址'], ['客户等级', 'A'], ['客户性质', '私企'], ['联系人姓名', '甲联系人']])(
+        'retains %s without a customer name and shows the preview validation error',
+        async (label, value) => {
+            vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: false, json: async () => ({ errors: { name: ['请填写客户名称。'] } }) });
+            const { dialog, save } = renderCustomerForm();
+            if (label === '联系人姓名') fireEvent.click(dialog.getByRole('button', { name: '添加联系人行' }));
+            const input = dialog.getByLabelText(label);
+            fireEvent.change(input, { target: { value } });
+            fireEvent.click(save);
+            expect(await dialog.findByText('请填写客户名称。')).toBeInTheDocument();
+            expect(input).toHaveValue(value);
+            expect(inertia.post).not.toHaveBeenCalled();
+        },
+    );
+
     it('keeps the form intact and only submits after customer conflicts are confirmed', async () => {
         let resolveRequest;
         const request = new Promise((resolve) => {
@@ -501,7 +600,7 @@ describe('project customer contact choices', () => {
         );
 
         fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: '演示项目' } });
-        fireEvent.change(screen.getByLabelText('客户名称*'), { target: { value: '演示客户' } });
+        fireEvent.change(screen.getByLabelText('客户名称'), { target: { value: '演示客户' } });
         fireEvent.change(screen.getByLabelText('客户地址'), { target: { value: '演示地址' } });
 
         const projectSubmit = container.querySelector('.modal-body > form button[type="submit"]');
@@ -587,7 +686,7 @@ describe('project customer contact choices', () => {
         const editor = within(await screen.findByRole('dialog', { name: /PRJ-001/ }));
         expect(editor.getByLabelText('联系人姓名*')).toHaveValue('甲联系人');
         const save = editor.getByRole('button', { name: '保存' });
-        fireEvent.change(editor.getByLabelText('客户名称*'), { target: { value: '乙客户' } });
+        fireEvent.change(editor.getByLabelText('客户名称'), { target: { value: '乙客户' } });
         expect(editor.getByLabelText('联系人姓名*')).toHaveValue('甲联系人');
         expect(request).not.toHaveBeenCalled();
         fireEvent.click(editor.getByRole('button', { name: /乙客户/ }));
@@ -1115,7 +1214,7 @@ describe('finance intake', () => {
     const fields = [{ key: 'name', type: 'text', label: '项目名称', readonly: true }];
     const props = {
         currentObject: { id: 3, key: 'project', label: '项目', fields },
-        creationFields: [{ ...fields[0], readonly: false }],
+        creationFields: [{ ...fields[0], readonly: false }, { key: 'customer_id', label: '客户名称', type: 'relation' }],
         can: { create: true, update: true, upload_contracts_only: true },
         records: { data: [] },
         relationOptions: {},
@@ -1131,12 +1230,13 @@ describe('finance intake', () => {
         render(<Index {...props} />);
         const dialog = within(screen.getByRole('dialog'));
         fireEvent.change(dialog.getByLabelText('项目名称'), { target: { value: '测试项目' } });
+        expect(dialog.getByText('客户名称')).toHaveTextContent(/^客户名称$/);
         const file = new File(['test'], '合同.pdf');
         fireEvent.change(dialog.getByLabelText('选择合同附件'), { target: { files: [file] } });
         fireEvent.change(dialog.getByLabelText('新合同状态'), { target: { value: '已签署' } });
         fireEvent.click(dialog.getByRole('button', { name: '新建项目' }));
         expect(inertia.post).toHaveBeenLastCalledWith('/objects/3', {
-            payload: { name: '测试项目' }, contracts: [{ status: '已签署', contract_attachments: [file] }],
+            payload: { name: '测试项目', customer_id: '' }, contracts: [{ status: '已签署', contract_attachments: [file] }],
         }, expect.any(Object));
     });
 

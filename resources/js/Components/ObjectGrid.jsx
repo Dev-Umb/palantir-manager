@@ -239,6 +239,13 @@ export default function ObjectGrid({
             ...optimisticBase,
             display: { ...previous.display, [field.key]: displayValueFor(field, nextValue, relationOptions) },
         };
+        if (object.key === 'project' && field.key === 'customer_id' && nextValue === '') {
+            const cleared = { customer_contact_ids: [], customer_address: null, customer_level: null, customer_nature: null };
+            optimistic.payload = { ...optimistic.payload, ...cleared };
+            optimistic.display = { ...optimistic.display, ...cleared };
+            optimistic.customer = null;
+            optimistic.contacts = [];
+        }
         const nextPayload = optimistic.payload;
 
         onRecordChange(optimistic);

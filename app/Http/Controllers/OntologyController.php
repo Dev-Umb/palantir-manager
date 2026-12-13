@@ -388,7 +388,10 @@ class OntologyController extends Controller
             $record->payload ?? [],
             $financeOnly ? $writableKeys : null,
         );
-        DB::transaction(function () use ($record, $object, $submitted, $financeOnly, $customerProfile, $contractBatch, $writer, $request): void {
+        $customerSubmitted = $object->key === 'project'
+            && in_array('customer_id', $writableKeys, true)
+            && array_key_exists('customer_id', $submitted);
+        DB::transaction(function () use ($record, $object, $submitted, $financeOnly, $customerSubmitted, $customerProfile, $contractBatch, $writer, $request): void {
             $this->relations->lockReferenceGraph();
             if (in_array($object->key, [], true)) {
                 BusinessObject::query()->whereKey($object->id)->lockForUpdate()->firstOrFail();
@@ -419,6 +422,10 @@ class OntologyController extends Controller
                 $customerResult = $this->projectCustomerProfile->handle($customerProfile, $request->user(), $writer);
                 $payload['customer_id'] = $customerResult['customer_id'];
                 $payload['customer_contact_ids'] = $customerResult['contact_ids'];
+            } elseif ($customerSubmitted) {
+                $contactResult = $this->relations->clearMismatchedProjectContactsOnCustomerChange($object, $payload, $oldPayload);
+                $payload = $contactResult['payload'];
+                $request->attributes->set('cleared_project_contact_count', $contactResult['cleared_count']);
             }
             $payload = $writer->normalizePayload($object, $payload, $oldPayload, $request->user());
             if ($financeOnly) {
@@ -463,7 +470,7 @@ class OntologyController extends Controller
             }
 
             if ($object->key === 'project') {
-                $this->guardProjectCustomerChange($lockedRecord, $payload);
+                $this->projectContracts->syncCustomerOnProjectChange($lockedRecord, $payload['customer_id'] ?? null, $request->user());
                 $payload = $this->prepareProjectPayload($lockedRecord, $payload, $request->user());
             }
             if ($object->key === 'tender') {
@@ -1207,9 +1214,7 @@ class OntologyController extends Controller
                 continue;
             }
 
-            if ($object->key === 'project'
-                && $request->has('payload.customer_profile')
-                && ($field['key'] ?? null) === 'customer_id') {
+            if ($object->key === 'project' && ($field['key'] ?? null) === 'customer_id') {
                 $rules["payload.{$field['key']}"] = ['nullable', 'string'];
             } elseif (in_array($field['type'], ['multirelation', 'multiaccount'], true)) {
                 $rules["payload.{$field['key']}"] = [
@@ -1248,7 +1253,6 @@ class OntologyController extends Controller
             'payload.items.*.*.date' => '明细日期格式不正确。',
         ];
         if ($object->key === 'project') {
-            $messages['payload.customer_id.required'] = '请选择客户名称。';
             $messages['payload.name.required'] = '请填写项目名称。';
         }
         $payload = $request->validate($rules, $messages)['payload'] ?? [];
@@ -1312,13 +1316,6 @@ class OntologyController extends Controller
                 $payload[$field['key']] = array_values(array_unique($payload[$field['key']]));
             }
         }
-        $contactResult = $this->relations->clearMismatchedProjectContactsOnCustomerChange(
-            $object,
-            $payload,
-            $existingPayload,
-        );
-        $payload = $contactResult['payload'];
-        $request->attributes->set('cleared_project_contact_count', $contactResult['cleared_count']);
 
         return $payload;
     }
@@ -1353,6 +1350,12 @@ class OntologyController extends Controller
             $this->workspace->isAdmin($request->user()) || $this->workspace->isBusiness($request->user()),
             403,
         );
+        $profile = $request->input('payload.customer_profile');
+        if ($profile === null || (is_array($profile) && collect($profile)->except('overwrite_confirmed')
+            ->flatten()->every(fn (mixed $value): bool => blank($value)))) {
+            return null;
+        }
+
         $rules = [
             'payload.customer_profile' => ['required', 'array'],
             ...PreviewProjectCustomerProfileRequest::profileRules('payload.customer_profile.'),
@@ -1480,27 +1483,6 @@ class OntologyController extends Controller
         }
 
         return $payload;
-    }
-
-    private function guardProjectCustomerChange(ObjectRecord $project, array $payload): void
-    {
-        $oldCustomerId = $project->payload['customer_id'] ?? null;
-        $newCustomerId = $payload['customer_id'] ?? null;
-        if ($oldCustomerId === $newCustomerId) {
-            return;
-        }
-
-        $mismatched = ObjectRecord::query()
-            ->whereHas('businessObject', fn ($query) => $query->where('key', 'contract'))
-            ->where('payload->project_id', $project->id)
-            ->get()
-            ->contains(fn (ObjectRecord $record) => ($record->payload['customer_id'] ?? null) !== $newCustomerId);
-
-        if ($mismatched) {
-            throw ValidationException::withMessages([
-                'payload.customer_id' => '项目已有合同，客户必须保持一致。',
-            ]);
-        }
     }
 
     private function canCreate(BusinessObject $object, User $user): bool

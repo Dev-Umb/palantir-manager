@@ -209,6 +209,7 @@ class _ProjectDetailState extends State<ProjectDetail> {
       builder: (data) {
         final r = mapOf(data['selectedRecord']),
             p = mapOf(r['payload']),
+            customerId = p['customer_id']?.toString().trim() ?? '',
             display = mapOf(r['display']),
             fields = maps(mapOf(data['currentObject'])['fields']);
         final editable =
@@ -267,16 +268,14 @@ class _ProjectDetailState extends State<ProjectDetail> {
                     kv('客户', display['customer_id']),
                     kv('联系人', display['customer_contact_ids']),
                     kv('客户地址', display['customer_address']),
-                    TextButton(
-                      onPressed: () => openFlow(
-                        context,
-                        CustomerDetail(
-                          api: widget.api,
-                          id: p['customer_id'].toString(),
+                    if (customerId.isNotEmpty)
+                      TextButton(
+                        onPressed: () => openFlow(
+                          context,
+                          CustomerDetail(api: widget.api, id: customerId),
                         ),
+                        child: const Text('查看客户与电话 →'),
                       ),
-                      child: const Text('查看客户与电话 →'),
-                    ),
                   ],
                 ),
               ),
@@ -816,7 +815,15 @@ class _ProjectEditorState extends State<ProjectEditor> {
           customerProfile,
           confirmed: confirmCustomer,
         );
-        if (!confirmCustomer) {
+        final hasDetails = hasProjectCustomerDetails(profile);
+        if (hasDetails) {
+          writtenPayload['customer_profile'] = profile;
+        } else {
+          writtenPayload.remove('customer_profile');
+          writtenPayload['customer_id'] = null;
+          writtenPayload['customer_contact_ids'] = [];
+        }
+        if (hasDetails && !confirmCustomer) {
           final preview = await widget.api.send(
             '/project-customer-profile/preview',
             profile,
@@ -835,7 +842,6 @@ class _ProjectEditorState extends State<ProjectEditor> {
             return;
           }
         }
-        writtenPayload['customer_profile'] = profile;
       }
       final body = <String, dynamic>{'payload': writtenPayload};
       if (mapOf(data?['can'])['manage_contracts'] == true) {

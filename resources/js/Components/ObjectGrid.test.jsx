@@ -320,6 +320,37 @@ describe('ObjectGrid date editing', () => {
         ]);
     });
 
+    it('clears the project customer and contacts together and restores both when a contract blocks the change', async () => {
+        // jsdom has no layout parent for the relation editor popup.
+        vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body);
+        const project = {
+            id: 'project-1', code: 'PRJ-001', title: '甲项目',
+            payload: { name: '甲项目', customer_id: 'customer-a', customer_contact_ids: ['contact-a'], customer_address: '甲地址' },
+            display: { customer_id: '甲客户', customer_contact_ids: ['甲联系人'] },
+            customer: { id: 'customer-a' }, contacts: [{ id: 'contact-a' }],
+        };
+        const message = '关联合同已有客户，不能清空项目客户。';
+        globalThis.fetch.mockResolvedValueOnce({ ok: false, json: async () => ({ errors: { 'payload.customer_id': [message] } }) });
+        const changed = vi.fn();
+        render(<ObjectGrid object={{ key: 'project', label: '项目主档' }} records={[project]}
+            fields={[{ key: 'customer_id', label: '客户名称', type: 'relation', target: 'customer' }]}
+            can={{ update: true }} relationOptions={{ customer_id: { items: [{ id: 'customer-a', label: '甲客户' }] } }}
+            onRecordChange={changed} />);
+        const cell = await screen.findByRole('gridcell', { name: '甲客户' });
+        fireEvent.click(cell);
+        fireEvent.keyDown(cell, { key: 'Enter', code: 'Enter' });
+        fireEvent.click(await screen.findByRole('button', { name: '未选择' }));
+        await waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
+        expect(JSON.parse(globalThis.fetch.mock.calls[0][1].body).payload).toMatchObject({
+            name: '甲项目', customer_id: '', customer_contact_ids: [],
+        });
+        expect(changed.mock.calls[0][0]).toMatchObject({
+            customer: null, contacts: [], display: { customer_contact_ids: [] }, payload: { customer_address: null },
+        });
+        expect(changed).toHaveBeenLastCalledWith(project);
+        expect((await screen.findByRole('alertdialog')).textContent).toContain(message);
+    });
+
     it('filters inline customer contact choices by the records customer', async () => {
         render(
             <ObjectGrid

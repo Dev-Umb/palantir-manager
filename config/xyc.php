@@ -151,7 +151,7 @@ return [
             'fields' => [
                 $field('business_owner_user_id', '负责业务员', 'account'),
                 $code('project_no', '项目编号'),
-                $relation('customer_id', '客户名称', 'customer', ['required' => true]),
+                $relation('customer_id', '客户名称', 'customer'),
                 $field('name', '项目名称', 'text', ['required' => true]),
                 $select('factory_subject', '工厂主体', ['江苏晋武', '文水鑫源昌', '山西弘创重工', '山西汾阳丰源网架钢结构', '文水县恒鑫达贸易', '文水县鑫源晟商贸', '恒鑫盛', '鑫辉', '精致诚', '恒泰机械', '恒鑫昌']),
                 $date('handover_date', '项目对接日期'),

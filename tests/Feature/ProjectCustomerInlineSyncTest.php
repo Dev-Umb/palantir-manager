@@ -21,6 +21,132 @@ class ProjectCustomerInlineSyncTest extends TestCase
         $this->artisan('xyc:sync-metadata')->assertSuccessful();
     }
 
+    public function test_projects_accept_omitted_or_blank_customer_details_even_with_legacy_required_metadata(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $project = $this->object('project');
+        $fields = collect($project->fields)->keyBy('key');
+        $this->assertFalse($fields['customer_id']['required'] ?? false);
+        $this->assertTrue($fields['name']['required']);
+        $project->update(['fields' => collect($project->fields)->map(
+            fn (array $field): array => $field['key'] === 'customer_id' ? [...$field, 'required' => true] : $field,
+        )->all()]);
+
+        $this->actingAs($owner)->get('/objects/project')->assertInertia(fn ($page) => $page
+            ->where('currentObject.fields', fn ($fields): bool => (collect($fields)->firstWhere('key', 'customer_id')['required'] ?? null) === false));
+        $this->postJson('/objects/project', ['payload' => ['name' => '待补客户']])
+            ->assertCreated()->assertJsonPath('record.customer', null)->assertJsonPath('record.contacts', []);
+        $this->postJson('/objects/project', ['payload' => [
+            'name' => '空白资料项目',
+            'customer_id' => '',
+            'customer_profile' => [
+                'customer_id' => '', 'name' => ' ', 'address' => '', 'level' => '', 'customer_nature' => '',
+                'contacts' => [['id' => '', 'name' => '', 'phone' => '']], 'overwrite_confirmed' => '0',
+            ],
+        ]])->assertCreated()->assertJsonPath('record.customer', null)->assertJsonPath('record.contacts', []);
+
+        $this->assertSame(2, $project->records()->count());
+        $this->assertSame(0, $this->object('customer')->records()->count());
+        $this->assertSame(0, $this->object('customer_contact')->records()->count());
+    }
+
+    public function test_omitting_customer_preserves_links_and_explicit_clear_only_unlinks_the_edited_project(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $customer = $this->customer($owner);
+        $contact = $this->contact($customer, $owner, '客户联系人', null);
+        $project = $this->project($owner, $customer, [$contact->id]);
+        $other = $this->project($owner, $customer, [$contact->id]);
+        $url = '/records/'.$project->id;
+
+        $this->actingAs($owner)->putJson($url, ['payload' => ['name' => '保留客户']])
+            ->assertOk()->assertJsonPath('record.payload.customer_id', $customer->id)
+            ->assertJsonPath('record.payload.customer_contact_ids', [$contact->id]);
+        $this->putJson($url, ['payload' => ['name' => '单独选择联系人', 'customer_contact_ids' => [$contact->id]]])
+            ->assertOk()->assertJsonPath('record.payload.customer_contact_ids', [$contact->id]);
+        $this->post($url, [
+            '_method' => 'put',
+            'payload' => ['name' => '清空客户', 'customer_id' => ''],
+        ])->assertSessionHasNoErrors()->assertRedirect('/objects/project');
+
+        $saved = $project->fresh()->payload;
+        $this->assertNull($saved['customer_id']);
+        $this->assertSame([], $saved['customer_contact_ids']);
+        $this->assertArrayNotHasKey('customer_id', $saved['_snapshots'] ?? []);
+        $this->assertArrayNotHasKey('customer_contact_ids', $saved['_snapshots'] ?? []);
+        $this->assertSame($customer->payload, $customer->fresh()->payload);
+        $this->assertSame($contact->payload, $contact->fresh()->payload);
+        $this->assertSame($other->payload, $other->fresh()->payload);
+
+        $this->putJson($url, ['payload' => [
+            'name' => '重新选择客户', 'customer_id' => $customer->id, 'customer_contact_ids' => [$contact->id],
+        ]])->assertOk()->assertJsonPath('record.payload.customer_id', $customer->id)
+            ->assertJsonPath('record.payload.customer_contact_ids', [$contact->id]);
+    }
+
+    public function test_explicit_clear_removes_residual_contacts_even_when_the_project_customer_was_already_missing(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $finance = $this->userWithRole('finance', '财务甲');
+        $customer = $this->customer($owner);
+        $oldContact = $this->contact($customer, $owner, '遗留联系人', null);
+        $newContact = $this->contact($customer, $owner, '新增联系人', null);
+        $missing = $this->project($owner, null, [$oldContact->id]);
+        $payload = $missing->payload;
+        unset($payload['customer_id']);
+        $missing->update(['payload' => $payload]);
+
+        foreach ([$missing, $this->project($owner, null, [$oldContact->id])] as $project) {
+            $url = '/records/'.$project->id;
+            $this->actingAs($finance)->putJson($url, [
+                'payload' => ['paid_amount' => 10, 'customer_id' => ''],
+            ])->assertOk()->assertJsonPath('record.payload.customer_contact_ids', [$oldContact->id]);
+
+            $this->actingAs($owner)->putJson($url, ['payload' => [
+                'name' => '不应保存', 'customer_id' => null, 'customer_contact_ids' => [$newContact->id],
+            ]])->assertUnprocessable()->assertJsonValidationErrors('payload.customer_contact_ids');
+            $this->assertSame([$oldContact->id], $project->fresh()->payload['customer_contact_ids']);
+
+            $this->post($url, [
+                '_method' => 'put', 'payload' => ['name' => '解除遗留关联', 'customer_id' => ''],
+            ])->assertSessionHasNoErrors()->assertRedirect('/objects/project');
+            $this->assertSame([], $project->fresh()->payload['customer_contact_ids']);
+        }
+
+        $this->assertSame($oldContact->payload, $oldContact->fresh()->payload);
+        $this->assertSame($newContact->payload, $newContact->fresh()->payload);
+    }
+
+    public function test_optional_project_customer_does_not_allow_partial_profiles_or_orphan_contacts(): void
+    {
+        $owner = $this->userWithRole('business', '业务员甲');
+        $contact = $this->contact($this->customer($owner), $owner, '已有联系人', null);
+        $this->actingAs($owner)->postJson('/objects/customer', ['payload' => ['name' => '']])
+            ->assertUnprocessable()->assertJsonValidationErrors('payload.name');
+        $this->postJson('/objects/project', ['payload' => [
+            'name' => '缺少客户', 'customer_contact_ids' => [$contact->id],
+        ]])->assertUnprocessable()->assertJsonValidationErrors('payload.customer_contact_ids');
+        $incompleteProfiles = [
+            ['address' => '武汉市'],
+            ['level' => 'A'],
+            ['customer_nature' => '私企'],
+            ['contacts' => [['name' => '联系人甲']]],
+        ];
+        foreach ($incompleteProfiles as $profile) {
+            $this->postJson('/objects/project', ['payload' => [
+                'name' => '缺少客户名称', 'customer_profile' => $profile,
+            ]])->assertUnprocessable()->assertJsonValidationErrors(['payload.customer_profile.name' => '请填写客户名称。']);
+        }
+
+        $contact->update(['payload' => [...$contact->payload, 'customer_id' => null]]);
+        $this->actingAs($this->userWithRole('admin', '管理员'))->postJson('/objects/project', ['payload' => [
+            'name' => '无归属联系人', 'business_owner_user_id' => (string) $owner->id, 'customer_contact_ids' => [$contact->id],
+        ]])->assertUnprocessable()->assertJsonValidationErrors('payload.customer_contact_ids');
+        $this->assertSame(0, $this->object('project')->records()->count());
+        $this->assertSame(1, $this->object('customer')->records()->count());
+        $this->assertSame(1, $this->object('customer_contact')->records()->count());
+    }
+
     public function test_business_user_creates_project_customer_and_contacts_atomically(): void
     {
         $business = $this->userWithRole('business', '业务员甲');
@@ -291,7 +417,7 @@ class ProjectCustomerInlineSyncTest extends TestCase
         $this->assertArrayNotHasKey('customer_contact_ids', $audit->payload['changes']);
     }
 
-    public function test_finance_intake_can_edit_a_project_without_a_customer_but_must_select_one_when_creating(): void
+    public function test_finance_intake_can_create_and_edit_projects_without_a_customer(): void
     {
         $owner = $this->userWithRole('business', '业务员甲');
         $finance = $this->userWithRole('finance', '财务甲');
@@ -310,7 +436,12 @@ class ProjectCustomerInlineSyncTest extends TestCase
         $this->assertSame(0, $this->object('customer')->records()->count());
         $this->postJson('/objects/'.$this->object('project')->id, [
             'payload' => $project->payload,
-        ])->assertUnprocessable()->assertJsonValidationErrors(['payload.customer_id' => '请选择客户名称。']);
+        ])->assertCreated()->assertJsonPath('record.customer', null);
+        $this->postJson('/objects/project', ['payload' => ['name' => '缺少负责人']])
+            ->assertUnprocessable()->assertJsonValidationErrors('payload.business_owner_user_id');
+        $this->putJson('/records/'.$project->id, [
+            'payload' => ['paid_amount' => 100, 'customer_profile' => []],
+        ])->assertForbidden();
     }
 
     public function test_finance_partial_updates_ignore_protected_fields_and_still_validate_amounts_and_dates(): void
@@ -366,7 +497,7 @@ class ProjectCustomerInlineSyncTest extends TestCase
         $this->assertSame($project->payload, $project->fresh()->payload);
     }
 
-    public function test_business_and_admin_still_require_customer_and_project_names_and_reject_mismatched_contacts(): void
+    public function test_business_and_admin_still_require_project_names_and_reject_mismatched_contacts(): void
     {
         $owner = $this->userWithRole('business', '业务员甲');
         $customer = $this->customer($owner);
@@ -379,7 +510,6 @@ class ProjectCustomerInlineSyncTest extends TestCase
             $this->actingAs($editor)->putJson($url, [
                 'payload' => [...$project->payload, 'customer_id' => '', 'name' => ''],
             ])->assertUnprocessable()->assertJsonValidationErrors([
-                'payload.customer_id' => '请选择客户名称。',
                 'payload.name' => '请填写项目名称。',
             ]);
             $this->putJson($url, [

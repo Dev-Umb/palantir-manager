@@ -44,8 +44,8 @@ function CustomerEditor({ onLoading = vi.fn() }) {
 }
 
 function pick(name) {
-    fireEvent.change(screen.getByLabelText('客户名称*'), { target: { value: name } });
-    fireEvent.focus(screen.getByLabelText('客户名称*'));
+    fireEvent.change(screen.getByLabelText('客户名称'), { target: { value: name } });
+    fireEvent.focus(screen.getByLabelText('客户名称'));
     fireEvent.click(screen.getByRole('button', { name: new RegExp(name) }));
 }
 
@@ -88,6 +88,30 @@ describe('ProjectCustomerInlineFields', () => {
         pick('丙客户');
         expect(request).toHaveBeenCalledTimes(2);
         expect(screen.queryByLabelText('联系人姓名*')).not.toBeInTheDocument();
+    });
+
+    it('cancels a pending default when clearing the customer and offers no contacts until another selection', async () => {
+        vi.useFakeTimers();
+        let finish;
+        const request = vi.spyOn(globalThis, 'fetch')
+            .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+            .mockResolvedValue(response(option));
+        const loading = vi.fn();
+        render(<CustomerEditor onLoading={loading} />);
+        pick('乙客户');
+        fireEvent.click(screen.getByRole('button', { name: '清空客户' }));
+        expect(loading).toHaveBeenLastCalledWith(false);
+        expect(request.mock.calls[0][1].signal.aborted).toBe(true);
+        await act(async () => finish(response(option)));
+        expect(screen.getByLabelText('客户名称')).toHaveValue('');
+        expect(screen.queryByDisplayValue('赵经理')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: '未选择' }));
+        await act(async () => vi.advanceTimersByTimeAsync(300));
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(screen.getByText('没有可选项')).toBeInTheDocument();
+        pick('乙客户');
+        await act(async () => vi.advanceTimersByTimeAsync(0));
+        expect(screen.getByLabelText('联系人姓名*')).toHaveValue('赵经理');
     });
 
     it('allows a remote manual choice while default loading is still pending', async () => {
@@ -140,7 +164,7 @@ describe('ProjectCustomerInlineFields', () => {
         const onChange = vi.fn();
         render(<ProjectCustomerInlineFields profile={profile} onChange={onChange} />);
 
-        expect(screen.getByLabelText('客户名称*')).toHaveValue('甲客户');
+        expect(screen.getByLabelText('客户名称')).toHaveValue('甲客户');
         expect(screen.getByLabelText('客户地址')).toHaveValue('武汉市江岸区');
         expect(screen.getByLabelText('客户等级')).toHaveValue('A');
         expect(screen.getByLabelText('客户性质')).toHaveValue('国央企');
@@ -171,7 +195,7 @@ describe('ProjectCustomerInlineFields', () => {
             />,
         );
 
-        fireEvent.focus(screen.getByLabelText('客户名称*'));
+        fireEvent.focus(screen.getByLabelText('客户名称'));
         fireEvent.click(screen.getByRole('button', { name: /乙客户/ }));
 
         expect(onChange).toHaveBeenCalledWith({

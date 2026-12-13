@@ -27,6 +27,7 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
         return !keyword || customerName(item).toLowerCase().includes(keyword) || customerAddress(item).toLowerCase().includes(keyword);
     });
     const selectedContacts = profile.contacts.filter((contact) => contact.id);
+    const hasCustomerData = hasProjectCustomerData(profile);
     const selectedOptions = selectedContacts.map((contact) => ({ id: contact.id, label: contact.name }));
     const contactUrl = contactOptions.search_url;
     const finishLookup = useEffectEvent((customerId, items, failed = false) => {
@@ -87,6 +88,14 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
         setCustomerQuery(name);
         setCustomerMenuOpen(true);
         if (!readonly) onChange({ ...profile, name, overwrite_confirmed: false });
+    }
+
+    function clearCustomer() {
+        stopLookup();
+        setPickedCustomer(null);
+        setCustomerQuery('');
+        setCustomerMenuOpen(false);
+        onChange(projectCustomerProfile());
     }
 
     function pickCustomer(item) {
@@ -151,18 +160,12 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
     return (
         <fieldset className="project-customer-inline wide">
             <legend>客户与联系人资料</legend>
-            <p className="muted wide">{readonly ? '该客户主档及联系人为只读；可选择已有客户和联系人关联到本项目。' : '填写后随项目一次保存并同步到客户主档；客户按名称和地址识别。'}</p>
-            {readonly && <button type="button" className="secondary-button small-action" onClick={() => {
-                stopLookup();
-                setPickedCustomer(null);
-                onChange({ customer_id: '', name: '', address: '', level: '', customer_nature: '', contacts: [], overwrite_confirmed: false });
-            }}>改为新建客户</button>}
+            <p className="muted wide">{readonly ? '客户和联系人资料只读。可改选已有客户，或清空后新建客户。' : '客户选填。填写后随项目保存并同步到客户主档，按名称和地址识别。'}</p>
             <label>
-                <span>客户名称<b>*</b></span>
+                <span>客户名称</span>
                 <div className="creatable-combo">
                     <input
                         value={customerQuery}
-                        required
                         onChange={(event) => changeCustomerName(event.target.value)}
                         onFocus={() => setCustomerMenuOpen(true)}
                         onBlur={() => window.setTimeout(() => setCustomerMenuOpen(false), 0)}
@@ -191,6 +194,11 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
                     )}
                 </div>
             </label>
+            {(hasCustomerData || profile.contacts.length > 0) && (
+                <div className="section-actions">
+                    <button type="button" className="secondary-button small-action" onClick={clearCustomer}>清空客户</button>
+                </div>
+            )}
             <label className="wide">
                 <span>客户地址</span>
                 <input readOnly={readonly} value={profile.address} onChange={(event) => onChange({ ...profile, address: event.target.value, overwrite_confirmed: false })} />
@@ -217,9 +225,9 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
                 <MultiComboBox
                     key={profile.customer_id}
                     value={selectedContacts.map((contact) => contact.id)}
-                    items={contactOptions.items || []}
+                    items={profile.customer_id ? contactOptions.items || [] : []}
                     selectedItems={selectedOptions}
-                    searchUrl={contactOptions.search_url}
+                    searchUrl={profile.customer_id ? contactOptions.search_url : ''}
                     searchContext={contactOptions.search_context}
                     onItemsChange={changeExistingContacts}
                 />
@@ -237,8 +245,8 @@ export default function ProjectCustomerInlineFields({ profile, onChange, custome
                 {profile.contacts.map((contact, index) => (
                     <div className="project-contact-row" key={contact.id || `new-contact-${index}`}>
                         <label>
-                            <span>联系人姓名*</span>
-                            <input readOnly={readonly} value={contact.name} required onChange={(event) => changeContact(index, 'name', event.target.value)} />
+                            <span>联系人姓名{hasCustomerData && '*'}</span>
+                            <input readOnly={readonly} value={contact.name} required={hasCustomerData} onChange={(event) => changeContact(index, 'name', event.target.value)} />
                         </label>
                         <label>
                             <span>手机号</span>
@@ -323,6 +331,14 @@ export function projectCustomerProfile(payload = {}, record = null, relationOpti
         overwrite_confirmed: false,
         contacts,
     };
+}
+
+export function hasProjectCustomerData(profile) {
+    if (!profile) return false;
+
+    const filled = (value) => Boolean(String(value ?? '').trim());
+    return [profile.customer_id, profile.name, profile.address, profile.level, profile.customer_nature].some(filled)
+        || (profile.contacts || []).some((contact) => [contact.id, contact.name, contact.phone].some(filled));
 }
 
 export function normalizedProjectCustomerProfile(profile, overwriteConfirmed = false) {
