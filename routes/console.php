@@ -1,5 +1,6 @@
 <?php
 
+use App\Jobs\SendApprovalSms;
 use App\Jobs\SendReimbursementWechatNotice;
 use App\Models\ReimbursementNotice;
 use Illuminate\Foundation\Inspiring;
@@ -32,3 +33,10 @@ Schedule::call(function (): void {
 })->name('reimbursements:deliver-notices')->everyMinute()->withoutOverlapping();
 
 Schedule::command('reimbursements:reconcile-batches')->everyFiveMinutes()->withoutOverlapping();
+
+Schedule::call(function (): void {
+    ReimbursementNotice::where('sms_status', 'sending')->where('updated_at', '<', now()->subMinutes(5))->update(['sms_status' => 'unknown']);
+    ReimbursementNotice::where('sms_status', 'pending')->orderBy('id')->limit(100)->pluck('id')->each(function (int $id): void {
+        SendApprovalSms::dispatch($id);
+    });
+})->name('reimbursements:approval-sms')->everyMinute()->withoutOverlapping();

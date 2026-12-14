@@ -1,0 +1,6 @@
+.card{margin:20rpx;padding:26rpx;background:#fff;border:1rpx solid #dce5f0;border-radius:24rpx;color:#182331}
+.title{font-size:30rpx;font-weight:600}
+.copy{font-size:26rpx;line-height:1.6;color:#536479;margin:12rpx 0 20rpx}
+.buttons{display:flex;justify-content:flex-end;gap:16rpx}
+button{font-size:26rpx;margin:0;padding:0 22rpx;color:#36445a;background:#f2f5f9;border-radius:16rpx;width:auto}
+.primary{background:#185ac9;color:white}

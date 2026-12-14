@@ -6,6 +6,7 @@ use App\Http\Controllers\AiController;
 use App\Http\Controllers\AiQuotationController;
 use App\Http\Controllers\AiRunController;
 use App\Http\Controllers\AiWriteProposalController;
+use App\Http\Controllers\ApprovalSmsController;
 use App\Http\Controllers\AttachmentController;
 use App\Http\Controllers\AttachmentPreviewController;
 use App\Http\Controllers\AuthController;
@@ -71,6 +72,8 @@ Route::middleware('auth')->group(function () {
     Route::post('/finance-shipments/{project}/commit', [FinanceShipmentController::class, 'commit'])->name('finance-shipments.commit');
     Route::post('/settings/wechat/code', [WechatAccountController::class, 'issue'])->middleware('throttle:6,1')->name('settings.wechat.code');
     Route::post('/miniapp/wechat/refresh', [WechatAccountController::class, 'refresh'])->middleware('throttle:10,1')->name('miniapp.wechat.refresh');
+    Route::get('/miniapp/approval-sms', [ApprovalSmsController::class, 'show']);
+    Route::post('/miniapp/approval-sms', [ApprovalSmsController::class, 'update'])->middleware('throttle:10,1');
     Route::get('/miniapp/wechat/subscriptions', [WechatNotificationController::class, 'status'])->name('miniapp.wechat.subscriptions.show');
     Route::post('/miniapp/wechat/subscriptions', [WechatNotificationController::class, 'store'])->middleware('throttle:12,1')->name('miniapp.wechat.subscriptions.store');
     Route::delete('/settings/wechat', [WechatAccountController::class, 'destroy'])->middleware('throttle:6,1')->name('settings.wechat.destroy');

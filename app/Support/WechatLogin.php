@@ -146,7 +146,7 @@ class WechatLogin
         DB::transaction(function () use ($target, $actor): void {
             $row = DB::table('wechat_account_bindings')->where('user_id', $target->id)->where('appid', config('wechat.appid'))->lockForUpdate()->first();
             if ($row) {
-                DB::table('wechat_account_bindings')->where('id', $row->id)->update(['openid' => null, 'openid_encrypted' => null, 'bound_at' => null, 'version' => (string) Str::uuid(), 'updated_at' => now()]);
+                DB::table('wechat_account_bindings')->where('id', $row->id)->update(['sms_phone' => null, 'sms_version' => null, 'sms_prompted' => false, 'openid' => null, 'openid_encrypted' => null, 'bound_at' => null, 'version' => (string) Str::uuid(), 'updated_at' => now()]);
                 $this->audit($target->id, $actor->id, 'wechat.unbind');
             }
         });

@@ -1,5 +1,5 @@
 <navigation-bar title="批量报销" back="{{true}}" color="#182331" background="#ffffff"/>
-<scroll-view scroll-y class="scrollarea" type="list"><view class="oa batch-page">
+<scroll-view scroll-y class="scrollarea" type="list"><approval-sms/><view class="oa batch-page">
  <view class="batch-steps"><view class="{{!busy && !handedOff?'current':''}}">1. 选票待上传</view><view class="{{busy?'current':''}}">2. 上传中</view><view class="{{handedOff?'current':''}}">3. 完成可退出</view></view>
  <view wx:if="{{handedOff}}" class="box completion">
   <view class="success-mark">✓</view><view class="heading">全部 {{finishedCount}} 份凭证已上传成功</view>
