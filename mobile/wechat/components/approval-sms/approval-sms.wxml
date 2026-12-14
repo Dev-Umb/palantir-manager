@@ -1,0 +1,11 @@
+<view wx:if="{{visible}}" class="card">
+  <view class="title">报销审批短信提醒</view>
+  <view class="copy" wx:if="{{phone}}">{{available?'已开启':'服务暂停'}} · {{phone}}，关闭后将清除号码。</view>
+  <view class="copy" wx:else>授权微信手机号后，北京探渊科技将通过火山引擎发送报销审批短信。可在「我的」关闭，跳过不影响办理。</view>
+  <view class="copy" wx:if="{{available && reminders}}">当前支持：{{reminders}}</view>
+  <view class="buttons">
+    <button wx:if="{{!manage}}" disabled="{{busy}}" bindtap="skip">暂时跳过</button>
+    <button wx:if="{{phone}}" disabled="{{busy}}" bindtap="disable">关闭提醒</button>
+    <button wx:if="{{available}}" class="primary" disabled="{{busy}}" open-type="getPhoneNumber" bindgetphonenumber="authorize">{{phone?'更换手机号':'授权手机号并开启'}}</button>
+  </view>
+</view>

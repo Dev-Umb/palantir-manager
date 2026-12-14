@@ -36,7 +36,7 @@
   <view class="expense-links"><view wx:if="{{row.files.length}}" role="button" class="original-link" data-i="{{row.rowIndex}}" bindtap="previewRow">原件{{row.files.length>1?' ('+row.files.length+')':''}}</view><template wx:if="{{row.files.length===1}}" is="shareAttachment" data="{{file:row.files[0]}}"/><view role="button" class="edit-link" data-i="{{row.rowIndex}}" bindtap="editExpense">修改金额/说明</view></view>
  </view>
 </template>
-<navigation-bar title="{{batchId?'核对报销草稿':'报销申请'}}" back="{{true}}" color="#182331" background="#ffffff"/><scroll-view scroll-y class="scrollarea" type="list"><view wx:if="{{draftStatus}}" class="draft-save" bindtap="retryDraft">{{draftStatus}} · 仅自己可见</view><button wx:if="{{draftConflict}}" bindtap="reloadDraft">重新打开最新草稿</button><view class="oa form-space">
+<navigation-bar title="{{batchId?'核对报销草稿':'报销申请'}}" back="{{true}}" color="#182331" background="#ffffff"/><scroll-view scroll-y class="scrollarea" type="list"><approval-sms/><view wx:if="{{draftStatus}}" class="draft-save" bindtap="retryDraft">{{draftStatus}} · 仅自己可见</view><button wx:if="{{draftConflict}}" bindtap="reloadDraft">重新打开最新草稿</button><view class="oa form-space">
 <view class="box exception-box" wx:if="{{batchId && reviewRows.length}}">
  <view class="row"><view class="heading">待手工补录 / 需核对（{{reviewRows.length}} 项）</view><text class="exception-caption">原件已保留</text></view>
  <view wx:for="{{reviewRows}}" wx:for-item="row" wx:key="key" class="exception-card">

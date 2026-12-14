@@ -61,6 +61,23 @@ class WechatClient
         return ['errcode' => (int) $result['errcode'], 'errmsg' => (string) ($result['errmsg'] ?? '')];
     }
 
+    public function phoneNumber(string $code): string
+    {
+        $response = Http::connectTimeout(3)->timeout(8)->post(
+            'https://api.weixin.qq.com/wxa/business/getuserphonenumber?access_token='.urlencode($this->token()),
+            ['code' => $code]
+        );
+        $phone = $response->json('phone_info.purePhoneNumber');
+        if (! $response->successful() || $response->json('errcode') !== 0
+            || $response->json('phone_info.watermark.appid') !== config('wechat.appid')
+            || (string) $response->json('phone_info.countryCode') !== '86'
+            || ! is_string($phone) || ! preg_match('/^1[3-9][0-9]{9}$/D', $phone)) {
+            throw new RuntimeException('wechat_phone_invalid');
+        }
+
+        return $phone;
+    }
+
     private function token(bool $forceRefresh = false): string
     {
         $key = 'wechat-access-token:'.config('wechat.appid');

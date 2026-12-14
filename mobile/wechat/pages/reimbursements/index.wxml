@@ -1,4 +1,4 @@
-<navigation-bar title="{{approval?'我的审批':'我的报销'}}" back="{{true}}" color="#182331" background="#ffffff"/><scroll-view scroll-y class="scrollarea" type="list"><view class="oa"><view wx:if="{{approval}}" class="row segments">
+<navigation-bar title="{{approval?'我的审批':'我的报销'}}" back="{{true}}" color="#182331" background="#ffffff"/><scroll-view scroll-y class="scrollarea" type="list"><approval-sms/><view class="oa"><view wx:if="{{approval}}" class="row segments">
  <button class="scope-tab {{!completed?'selected':''}}" data-tab="pending" bindtap="approvalTab">待我审批</button>
  <button class="scope-tab {{completed?'selected':''}}" data-tab="completed" bindtap="approvalTab">已完成</button>
 </view>
