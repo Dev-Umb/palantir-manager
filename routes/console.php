@@ -40,3 +40,5 @@ Schedule::call(function (): void {
         SendApprovalSms::dispatch($id);
     });
 })->name('reimbursements:approval-sms')->everyMinute()->withoutOverlapping();
+
+Schedule::command('xyc:sync-website-mail')->everyMinute()->withoutOverlapping(3)->runInBackground();

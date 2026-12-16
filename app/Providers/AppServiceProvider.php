@@ -29,6 +29,11 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        foreach (['website-start' => 8, 'website-write' => 30, 'website-read' => 180] as $name => $limit) {
+            RateLimiter::for($name, fn (Request $request) => Limit::perMinute($limit)->by($name.':'.$request->ip()));
+        }
+        $this->loadRoutesFrom(base_path('routes/website_inquiries.php'));
+
         Ai::extend(
             'ark-openai',
             static fn (Application $app, array $config): OpenAiProvider => new OpenAiProvider(
