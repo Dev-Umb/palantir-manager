@@ -13,6 +13,8 @@ class WebsiteMailbox extends Model
 
     public const ADDRESS = 'sales@en.xygmb.com';
 
+    public const TEST_SUBJECT = '[XYC TEST] 官网询价邮箱自检';
+
     protected $attributes = ['cursor' => 0, 'sync_failed' => false];
 
     protected $hidden = ['password', 'epoch', 'cursor', 'test_hash'];

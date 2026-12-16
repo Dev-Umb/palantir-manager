@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\WebsiteInquiry;
+use App\Models\WebsiteMailbox;
 use App\Models\WebsiteMessage;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -73,12 +74,19 @@ class WebsiteInbox
     /** @return array<string,mixed> */
     public function summary(WebsiteInquiry $thread): array
     {
+        $contact = $thread->contact;
+        $subject = $thread->subject;
+        if ($thread->channel === 'email' && strtolower($contact['email'] ?? '') === WebsiteMailbox::ADDRESS
+            && preg_match('/\A'.preg_quote(WebsiteMailbox::TEST_SUBJECT, '/').' [a-zA-Z0-9]{16}\z/', $subject)) {
+            $subject = WebsiteMailbox::TEST_SUBJECT;
+        }
+
         return [
             'id' => $thread->id,
             'reference' => $thread->reference,
             'channel' => $thread->channel,
-            'subject' => $thread->subject,
-            'contact' => $thread->contact,
+            'subject' => $subject,
+            'contact' => $contact,
             'source' => $thread->source,
             'language' => $thread->language,
             'closed' => $thread->closed_at !== null,

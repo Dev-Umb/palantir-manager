@@ -1,5 +1,5 @@
 import { Head } from '@inertiajs/react';
-import { ArrowLeft, Check, CheckCheck, FileText, Inbox, Mail, MessageCircle, RefreshCw, Send, Settings, X } from 'lucide-react';
+import { ArrowLeft, Check, CheckCheck, FileText, Inbox, Mail, MessageCircle, RefreshCw, Send, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Layout from '../../Components/Layout';
 
@@ -48,25 +48,10 @@ function useRefresh(load, ms) {
     }, [load, ms]);
 }
 
-function MailSettings({ mailbox, base, refresh }) {
+function MailboxStatus({ mailbox, base, refresh }) {
     const [open, setOpen] = useState(false);
     const [busy, setBusy] = useState(false);
     const [status, setStatus] = useState('');
-    const connect = async (event) => {
-        event.preventDefault();
-        const input = event.currentTarget.elements.password;
-        const password = input.value;
-        input.value = '';
-        setBusy(true);
-        setStatus('正在核验飞书收发服务…');
-        try {
-            await request(base + '/mailbox/connect', 'POST', { password });
-            setStatus('已加密保存，正在同步来信…');
-            await sync();
-        } catch {
-            setStatus('连接失败，请核对专用密码及飞书 IMAP/SMTP 设置。已保存的连接保持不变。');
-        } finally { setBusy(false); }
-    };
     const sync = async () => {
         setBusy(true);
         setStatus('正在同步…');
@@ -80,16 +65,12 @@ function MailSettings({ mailbox, base, refresh }) {
     };
     return <div className="wi-mail">
         {mailbox.connected && <button onClick={sync} disabled={busy}><RefreshCw size={15} />同步邮件</button>}
-        <button onClick={() => setOpen(!open)} aria-expanded={open}><Settings size={15} />邮箱设置</button>
+        <button onClick={() => setOpen(!open)} aria-expanded={open}><Mail size={15} />邮箱状态</button>
         {open && <div className="wi-panel">
-            <div><strong>飞书公共邮箱</strong><button aria-label="关闭邮箱设置" onClick={() => setOpen(false)}><X size={16} /></button></div>
+            <div><strong>飞书公共邮箱</strong><button aria-label="关闭邮箱状态" onClick={() => setOpen(false)}><X size={16} /></button></div>
             <b>{mailbox.address}</b>
             <p>{mailbox.connected ? (mailbox.failed ? '最近一次同步未完成' : mailbox.verified ? '已验证收发' : '已连接，待收发验证') : '尚未连接'} · {formatTime(mailbox.synced_at)}</p>
-            <form onSubmit={connect}>
-                <label>IMAP/SMTP 专用密码<input name="password" type="password" autoComplete="new-password" required maxLength={256} /></label>
-                <p>仅接入此公共邮箱。验证通过后加密保存，原邮件和附件留在飞书。</p>
-                <button disabled={busy} className="wi-primary">{mailbox.connected ? '验证并更新' : '验证并连接'}</button>
-            </form>
+            <p>连接由后台服务维护。完整来信和附件请在飞书查看。</p>
         </div>}
         {status && <small role="status">{status}</small>}
     </div>;
@@ -238,7 +219,7 @@ export default function WebsiteInquiries({ base }) {
         <Head title="官网咨询" />
         <div className={'wi '+(selected?'wi-selected':'')}>
             <div className="wi-top"><div><h1>官网咨询</h1><span>{data ? (data.unread ? data.unread+' 条未读' : '暂无未读') : '加载中'}</span></div>
-                {data?.mailbox && <MailSettings mailbox={data.mailbox} base={base} refresh={refresh}/>}
+                {data?.mailbox && <MailboxStatus mailbox={data.mailbox} base={base} refresh={refresh}/>}
             </div>
             {error && <div className="wi-danger" role="alert">{error}</div>}
             {data?.mailbox?.failed && <div className="wi-danger">上次邮件同步未完成，网页咨询正常可用。</div>}

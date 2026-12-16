@@ -20,6 +20,5 @@ Route::middleware(['web', 'auth', EnsureWebsiteAdmin::class])->prefix('admin/web
     Route::post('/threads/{id}/read', [WebsiteInboxController::class, 'read'])->whereNumber('id')->name('read');
     Route::post('/threads/{id}/reply', [WebsiteInboxController::class, 'reply'])->whereNumber('id')->middleware('throttle:30,1')->name('reply');
     Route::patch('/threads/{id}', [WebsiteInboxController::class, 'update'])->whereNumber('id')->name('update');
-    Route::post('/mailbox/connect', [WebsiteInboxController::class, 'connect'])->middleware('throttle:4,1')->name('connect');
     Route::post('/mailbox/sync', [WebsiteInboxController::class, 'sync'])->middleware('throttle:6,1')->name('sync');
 });
