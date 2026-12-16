@@ -117,7 +117,7 @@ class SalesMailbox
         if (! $mailbox) {
             return false;
         }
-        $subject = '[XYC TEST] 官网询价邮箱自检 '.Str::random(16);
+        $subject = WebsiteMailbox::TEST_SUBJECT.' '.Str::random(16);
         $mailbox->update(['test_hash' => hash('sha256', $subject)]);
 
         return (bool) $this->run([

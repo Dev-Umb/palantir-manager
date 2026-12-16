@@ -40,3 +40,18 @@ The platform SHALL support secure, opt-in import from sales@en.xygmb.com without
 #### Scenario: Sending a reply
 - **WHEN** an administrator explicitly sends an email reply
 - **THEN** the only possible recipient is the original sender of that thread and delivery status reflects the mail transport result
+
+### Requirement: Server-only credential management
+The service SHALL only accept a dedicated mailbox credential via a non-echoing interactive server command and MUST never return it to either website. It MUST retain the existing encrypted connection and reject a failed change without overwriting it.
+
+#### Scenario: No web credential configuration
+- **WHEN** a browser user including an administrator opens the panel or attempts the previous mailbox connect URL
+- **THEN** there is no credential form or write route and administrators retain connection status, manual synchronization and reply controls
+
+#### Scenario: Fail closed when interactive input is unavailable
+- **WHEN** a caller requests connection without interaction or combines it with a delivery test
+- **THEN** the command fails without contacting the mail service or changing the saved credential
+
+#### Scenario: Only operational mail status is shown
+- **WHEN** an administrator lists or opens a dedicated diagnostic mail
+- **THEN** it is identifiable as a test without exposing its correlation suffix, while ordinary email subjects are preserved

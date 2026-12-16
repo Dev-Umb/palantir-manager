@@ -43,7 +43,13 @@ class WebsiteMailboxTest extends TestCase
 
             return Process::result(output: json_encode(['ok' => true] + $data));
         });
-        $this->postJson(self::PATH.'/mailbox/connect', ['password' => $secret])->assertOk()->assertDontSee($secret);
+        $this->postJson(self::PATH.'/mailbox/connect', ['password' => $secret])->assertNotFound()->assertDontSee($secret);
+        $this->assertDatabaseCount('website_mailboxes', 0);
+        $this->artisan('xyc:sync-website-mail --connect')
+            ->expectsQuestion('Feishu sales mailbox app password', $secret)
+            ->doesntExpectOutputToContain($secret)
+            ->assertSuccessful();
+        $this->assertSame('check', $out[0]['action']);
         $this->assertNotSame($secret, DB::table('website_mailboxes')->value('password'));
         $this->assertSame($secret, WebsiteMailbox::sales()->password);
         $this->assertStringNotContainsString($secret, WebsiteMailbox::sales()->toJson());
@@ -72,10 +78,15 @@ class WebsiteMailboxTest extends TestCase
         $this->signIn();
         Process::fake(['*' => Process::result(exitCode: 1)]);
         $this->postJson(self::PATH.'/mailbox/sync')->assertStatus(503);
-        $this->postJson(self::PATH.'/mailbox/connect', ['password' => 'synthetic-only'])->assertUnprocessable()->assertDontSee('synthetic-only');
+        $this->artisan('xyc:sync-website-mail --connect')
+            ->expectsQuestion('Feishu sales mailbox app password', 'synthetic-only')
+            ->doesntExpectOutputToContain('synthetic-only')
+            ->assertFailed();
         $this->assertDatabaseCount('website_mailboxes', 0);
         $box = WebsiteMailbox::factory()->create();
-        $this->postJson(self::PATH.'/mailbox/connect', ['password' => 'different'])->assertUnprocessable();
+        $this->artisan('xyc:sync-website-mail --connect')
+            ->expectsQuestion('Feishu sales mailbox app password', 'different')
+            ->assertFailed();
         $this->assertSame($box->password, WebsiteMailbox::sales()->password);
         $this->postJson(self::PATH.'/mailbox/sync')->assertStatus(503);
         $this->assertTrue($box->refresh()->sync_failed);
@@ -84,6 +95,48 @@ class WebsiteMailboxTest extends TestCase
             'message' => 'test', 'channel' => 'email', 'request_id' => (string) Str::uuid(),
         ])->assertOk()->assertJsonPath('delivery', 'failed');
         $this->assertSame('array', config('mail.default'));
+    }
+
+    public function test_credentials_are_never_accepted_by_http_or_noninteractive_commands(): void
+    {
+        Process::fake();
+        $existing = WebsiteMailbox::factory()->create(['verified_at' => now(), 'cursor' => 91]);
+        $secret = $existing->password;
+        $this->postJson(self::PATH.'/mailbox/connect', [])->assertNotFound();
+        $this->signIn();
+        $this->postJson(self::PATH.'/mailbox/connect', ['password' => 'unused'])->assertNotFound();
+        $this->artisan('xyc:sync-website-mail --connect --self-test')->assertFailed();
+        $this->artisan('xyc:sync-website-mail --connect --no-interaction')->assertFailed();
+        $this->artisan('xyc:sync-website-mail --connect')
+            ->expectsQuestion('Feishu sales mailbox app password', '')
+            ->assertFailed();
+        Process::assertNothingRan();
+        $this->assertSame($secret, $existing->refresh()->password);
+        $this->assertSame(91, $existing->cursor);
+        $this->getJson(self::PATH.'/threads')->assertOk()
+            ->assertJsonPath('mailbox.verified', true)->assertDontSee($secret)
+            ->assertJsonMissingPath('mailbox.password')->assertJsonMissingPath('mailbox.test_hash');
+    }
+
+    public function test_only_internal_test_suffix_is_hidden_from_inbox_subjects(): void
+    {
+        $this->signIn();
+        $marker = Str::random(16);
+        $subject = WebsiteMailbox::TEST_SUBJECT.' '.$marker;
+        $diagnostic = WebsiteInquiry::factory()->create([
+            'channel' => 'email', 'visitor_hash' => null,
+            'contact' => ['email' => WebsiteMailbox::ADDRESS], 'subject' => $subject,
+        ]);
+        $this->getJson(self::PATH.'/threads?filter=email')->assertOk()
+            ->assertJsonPath('threads.0.subject', WebsiteMailbox::TEST_SUBJECT)->assertDontSee($marker);
+        $this->getJson(self::PATH.'/threads/'.$diagnostic->id)->assertOk()
+            ->assertJsonPath('subject', WebsiteMailbox::TEST_SUBJECT)->assertDontSee($marker);
+        $this->assertSame($subject, $diagnostic->refresh()->subject);
+        $other = WebsiteInquiry::factory()->create([
+            'channel' => 'email', 'visitor_hash' => null,
+            'contact' => ['email' => 'customer@example.org'], 'subject' => $subject,
+        ]);
+        $this->getJson(self::PATH.'/threads/'.$other->id)->assertOk()->assertJsonPath('subject', $subject);
     }
 
     public function test_only_successful_self_test_enables_public_mailbox_address(): void

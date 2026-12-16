@@ -113,9 +113,10 @@ class WebsiteInquiryTest extends TestCase
         foreach (['', '/threads', '/threads/999'] as $path) {
             $this->getJson(self::INBOX.$path)->assertForbidden();
         }
-        foreach (['/threads/999/reply', '/threads/999/read', '/mailbox/connect', '/mailbox/sync'] as $path) {
+        foreach (['/threads/999/reply', '/threads/999/read', '/mailbox/sync'] as $path) {
             $this->postJson(self::INBOX.$path, [])->assertForbidden();
         }
+        $this->postJson(self::INBOX.'/mailbox/connect', [])->assertNotFound();
         $this->patchJson(self::INBOX.'/threads/999', [])->assertForbidden();
         $this->actingAs($this->account('admin'))->get(self::INBOX)->assertOk()
             ->assertInertia(fn (AssertableInertia $page) => $page->component('WebsiteInquiries/Index')->has('nav'))

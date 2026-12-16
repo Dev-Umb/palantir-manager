@@ -109,15 +109,6 @@ class WebsiteInboxController extends Controller
         return response()->json(['delivery' => $message->delivery, 'thread' => $this->inbox->detail($message->inquiry)]);
     }
 
-    public function connect(Request $request): JsonResponse
-    {
-        abort_unless($request->isJson(), 415);
-        $data = $request->validate(['password' => ['required', 'string', 'max:256'], 'address' => ['prohibited']]);
-        $connected = $this->sales->connect($data['password']);
-
-        return response()->json(['ok' => $connected], $connected ? 200 : 422);
-    }
-
     public function sync(): JsonResponse
     {
         $result = $this->sales->sync();
