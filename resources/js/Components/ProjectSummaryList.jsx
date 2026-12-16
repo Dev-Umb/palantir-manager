@@ -14,20 +14,20 @@ export function shortProjectRemark(value) {
 
 export default function ProjectSummaryList({ records, fields, can, offset = 0, listHref, subtotal }) {
     const visibleColumns = columns.filter(([key]) => fields.some(field => field.key === key));
-    return <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+    return <div className="overflow-x-auto rounded-xl border border-[#dce4ec] bg-white">
         <table className="w-full border-collapse text-left text-sm">
-            <thead className="bg-slate-50"><tr><th className="border-b p-3">序号</th>{visibleColumns.map(([key, label]) => <th className="border-b p-3 whitespace-nowrap" key={key}>{label}</th>)}<th className="sticky right-0 border-b bg-slate-50 p-3">操作</th></tr></thead>
-            <tbody>{records.map((record, index) => <tr key={record.id} className="border-b hover:bg-slate-50">
-                <td className="p-3">{offset + index + 1}</td>
-                {visibleColumns.map(([key]) => <td key={key} className={`p-3 ${key === 'unpaid_amount' ? 'font-semibold tabular-nums' : ''}`} title={key === 'remark' ? String(record.payload?.remark ?? '') : undefined}>{projectCell(record, key)}</td>)}
-                <td className="sticky right-0 bg-white p-3 whitespace-nowrap">
+            <thead className="bg-[#f8fafc] text-xs font-semibold text-[#667085]"><tr><th className="border-b border-[#dce4ec] px-3.5 py-2.5 whitespace-nowrap">序号</th>{visibleColumns.map(([key, label]) => <th className="border-b border-[#dce4ec] px-3.5 py-2.5 whitespace-nowrap" key={key}>{label}</th>)}<th className="sticky right-0 border-b border-[#dce4ec] bg-[#f8fafc] px-3.5 py-2.5 whitespace-nowrap">操作</th></tr></thead>
+            <tbody>{records.map((record, index) => <tr key={record.id} className="border-b border-[#edf1f5] transition-colors hover:bg-[#f6f9fc]">
+                <td className="px-3.5 py-3 tabular-nums text-[#667085]">{offset + index + 1}</td>
+                {visibleColumns.map(([key]) => <td key={key} className={`px-3.5 py-3 ${key === 'unpaid_amount' ? 'font-semibold tabular-nums' : key === 'last_payment_date' ? 'tabular-nums whitespace-nowrap' : ''}`} title={key === 'remark' ? String(record.payload?.remark ?? '') : undefined}>{projectCell(record, key)}</td>)}
+                <td className="sticky right-0 bg-white px-3.5 py-3 whitespace-nowrap shadow-[-6px_0_10px_-8px_rgba(15,23,42,0.22)]">
                     <Link className="secondary-button small-action mr-2" href={objectRecordHref('project', record.id, 'detail', listHref)}>查看</Link>
                     {can.update && record.can_update !== false ? <Link className="secondary-button small-action" href={objectRecordHref('project', record.id, 'edit', listHref)}>编辑</Link> : <button className="secondary-button small-action" disabled title="当前项目无编辑权限">编辑</button>}
                 </td>
             </tr>)}</tbody>
         </table>
         {!records.length && <p className="p-6 text-slate-500">暂无符合条件的项目</p>}
-        {subtotal?.values?.unpaid_amount != null && visibleColumns.some(([key]) => key === 'unpaid_amount') && <p className="border-t p-3 text-sm text-slate-500">筛选结果未回款金额小计：<strong>{formatContractTableAmount(subtotal.values.unpaid_amount)} 万元</strong></p>}
+        {subtotal?.values?.unpaid_amount != null && visibleColumns.some(([key]) => key === 'unpaid_amount') && <p className="border-t border-[#dce4ec] bg-[#f8fafc] px-3.5 py-2.5 text-sm text-[#526174]">筛选结果未回款金额小计：<strong className="tabular-nums text-[#151b22]">{formatContractTableAmount(subtotal.values.unpaid_amount)} 万元</strong></p>}
     </div>;
 }
 

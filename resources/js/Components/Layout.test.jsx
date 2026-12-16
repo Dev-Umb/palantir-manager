@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 
+import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Layout from './Layout';
 
 const layoutUser = vi.hoisted(() => ({name: '技术员'}));
+const routerMock = vi.hoisted(() => ({ post: vi.fn(), visit: vi.fn() }));
 
 vi.mock('@inertiajs/react', () => ({
     Link: ({ href, children, ...props }) => <a href={href} {...props}>{children}</a>,
-    router: { post: vi.fn() },
+    router: routerMock,
     usePage: () => ({
         url: '/objects/drawing',
         props: {
@@ -51,7 +53,11 @@ vi.mock('@inertiajs/react', () => ({
 }));
 
 describe('Layout workflow task navigation', () => {
-    afterEach(cleanup);
+    afterEach(() => {
+        cleanup();
+        vi.clearAllMocks();
+        try { window.localStorage.removeItem('palantir.rail-compact'); } catch { /* noop */ }
+    });
 
     it('shows flat business modules without expanding their table items', () => {
         render(<Layout title="工作台"><div>内容</div></Layout>);
@@ -95,6 +101,7 @@ describe('Layout workflow task navigation', () => {
         fireEvent.keyDown(document, { key: 'Escape' });
         expect(screen.queryByRole('dialog', { name: '更多业务入口' })).toBeNull();
     });
+
     it('collapses the cockpit using only the attached arrow and restores retained navigation', () => {
         const { container } = render(<Layout title="可视化大盘" hideHeader cockpit><div>大盘金额</div></Layout>);
         const toggle = screen.getByRole('button', { name: '折叠菜单' });
@@ -119,6 +126,36 @@ describe('Layout workflow task navigation', () => {
         expect(container.querySelector('.app-shell').classList.contains('cockpit-rail-collapsed')).toBe(false);
     });
 
+    it('groups desktop navigation sections, places system entries last, toggles compact rail and opens quick jump', () => {
+        const { container } = render(<Layout title="技术图纸与方案" eyebrow="业务资料"><div>内容</div></Layout>);
+
+        const sections = [...container.querySelectorAll('.desktop-rail .nav-section')];
+        expect(sections.map((section) => section.querySelector('.nav-section-label')?.textContent)).toEqual([
+            '核心业务',
+            '生产与工程',
+            '智能协同',
+            '系统管理',
+        ]);
+        expect(sections.at(-1)).toHaveClass('nav-section-system');
+        expect(within(sections.at(-1)).getByRole('link', { name: '用户与权限' })).not.toBeNull();
+
+        fireEvent.click(screen.getByRole('button', { name: '收起侧栏' }));
+        expect(container.querySelector('.app-shell').classList.contains('rail-compact')).toBe(true);
+        fireEvent.click(screen.getByRole('button', { name: '展开侧栏' }));
+        expect(container.querySelector('.app-shell').classList.contains('rail-compact')).toBe(false);
+
+        fireEvent.click(screen.getByRole('button', { name: '快捷跳转菜单' }));
+        const dialog = screen.getByRole('dialog', { name: '快捷跳转' });
+        fireEvent.change(within(dialog).getByRole('searchbox', { name: '搜索快捷跳转入口' }), { target: { value: 'AI' } });
+        fireEvent.click(within(dialog).getByRole('option', { name: /AI 数据助手/ }));
+        expect(routerMock.visit).toHaveBeenCalledWith('/ai');
+        expect(screen.queryByRole('dialog', { name: '快捷跳转' })).toBeNull();
+
+        fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
+        expect(screen.getByRole('dialog', { name: '快捷跳转' })).not.toBeNull();
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(screen.queryByRole('dialog', { name: '快捷跳转' })).toBeNull();
+    });
 });
 
 it('hides the finance reminder while preserving the default notice elsewhere', () => {

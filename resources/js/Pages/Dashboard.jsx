@@ -31,8 +31,10 @@ export default function Dashboard({ cockpit = {}, recentProjects = [], notificat
             </header>
 
             <CockpitKpis kpis={kpis} />
-            <ProjectAmountPanel panel={panels.project_amounts} />
-            <RiskPanel risks={notificationRisks} />
+            <div className="cockpit-primary-split">
+                <ProjectAmountPanel panel={panels.project_amounts} />
+                <RiskPanel risks={notificationRisks} />
+            </div>
 
             {hasCockpitData ? (
                 <div className="cockpit-chart-grid">
@@ -56,20 +58,22 @@ function RiskPanel({ risks }) {
                 <Link href="/notifications">通知中心 <ArrowRight size={14} aria-hidden="true" /></Link>
             </div>
             {risks.length ? (
-                <div className="notification-risk-grid">
-                    {risks.map((risk) => {
-                        const content = (
-                            <>
-                                <Bell size={17} aria-hidden="true" />
-                                <div><strong>{risk.project_no} · {risk.project_name}</strong><span>{risk.type_label}</span></div>
-                                {!risk.read && <b>未读</b>}
-                            </>
-                        );
+                <div className="cockpit-risk-scroll">
+                    <div className="notification-risk-grid">
+                        {risks.map((risk) => {
+                            const content = (
+                                <>
+                                    <Bell size={17} aria-hidden="true" />
+                                    <div><strong>{risk.project_no} · {risk.project_name}</strong><span>{risk.type_label}</span></div>
+                                    {!risk.read && <b>未读</b>}
+                                </>
+                            );
 
-                        return risk.project_url
-                            ? <Link href={risk.project_url} className={`notification-risk-card ${risk.type}`} key={risk.id}>{content}</Link>
-                            : <div className={`notification-risk-card ${risk.type}`} key={risk.id}>{content}</div>;
-                    })}
+                            return risk.project_url
+                                ? <Link href={risk.project_url} className={`notification-risk-card ${risk.type}`} key={risk.id}>{content}</Link>
+                                : <div className={`notification-risk-card ${risk.type}`} key={risk.id}>{content}</div>;
+                        })}
+                    </div>
                 </div>
             ) : <p className="muted cockpit-risk-empty">当前没有到期提醒。</p>}
         </section>

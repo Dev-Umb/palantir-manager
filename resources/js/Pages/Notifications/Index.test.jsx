@@ -57,4 +57,26 @@ describe('notification list layout', () => {
             '/objects/tender?record=tender-1&mode=detail',
         );
     });
+
+    it('preserves the 6-column notification table order and applies semantic status badge tones', () => {
+        const { container } = render(
+            <NotificationsIndex
+                notifications={{
+                    data: [
+                        { id: 1, status: 'active', read_at: null, type_label: '回款提醒', message: '未读消息', triggered_at: '2026-08-03T10:00:00+08:00', project: { project_no: 'XYC-1', name: '项目甲' } },
+                        { id: 2, status: 'active', read_at: '2026-08-03T11:00:00+08:00', type_label: '合同提醒', message: '已读消息', triggered_at: '2026-08-03T10:05:00+08:00', project: { project_no: 'XYC-2', name: '项目乙' } },
+                        { id: 3, status: 'resolved', read_at: '2026-08-03T12:00:00+08:00', type_label: '回款提醒', message: '已处理消息', triggered_at: '2026-08-03T10:10:00+08:00', project: { project_no: 'XYC-3', name: '项目丙' } },
+                    ],
+                    links: [],
+                }}
+                unreadCount={1}
+            />,
+        );
+
+        const headers = [...container.querySelectorAll('thead th')].map((th) => th.textContent);
+        expect(headers).toEqual(['状态', '类型', '项目', '提醒内容', '触发时间', '操作']);
+        expect(screen.getByText('未读')).toHaveClass('pill', 'is-unread');
+        expect(screen.getByText('已读')).toHaveClass('pill', 'is-read');
+        expect(screen.getByText('已处理')).toHaveClass('pill', 'is-resolved');
+    });
 });

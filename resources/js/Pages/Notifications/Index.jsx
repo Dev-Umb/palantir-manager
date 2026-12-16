@@ -30,7 +30,7 @@ export default function NotificationsIndex({ notifications, tenderNotifications,
 
                 {items.length ? (
                     <div className="table-scroll">
-                        <table className="data-table">
+                        <table className="data-table notifications-table">
                             <thead>
                                 <tr><th>状态</th><th>类型</th><th>项目</th><th>提醒内容</th><th>触发时间</th><th>操作</th></tr>
                             </thead>
@@ -38,7 +38,7 @@ export default function NotificationsIndex({ notifications, tenderNotifications,
                                 {items.map((notification) => (
                                     <tr key={notification.id}>
                                         <td>
-                                            <span className="pill">
+                                            <span className={`pill ${notification.status === 'resolved' ? 'is-resolved' : notification.read_at ? 'is-read' : 'is-unread'}`}>
                                                 {notification.status === 'resolved' ? '已处理' : notification.read_at ? '已读' : '未读'}
                                             </span>
                                         </td>
@@ -50,16 +50,18 @@ export default function NotificationsIndex({ notifications, tenderNotifications,
                                         <td>{notification.message}</td>
                                         <td>{formatDate(notification.triggered_at)}</td>
                                         <td>
-                                            {!notification.read_at && (
-                                                <button className="ghost-button" type="button" onClick={() => router.patch(`/notifications/${notification.id}/read`, {}, readOptions)}>
-                                                    <Check size={15} /> 标为已读
-                                                </button>
-                                            )}
-                                            {notification.project_url && (
-                                                <Link className="small-action" href={notification.project_url}>
-                                                    查看项目 <ExternalLink size={14} />
-                                                </Link>
-                                            )}
+                                            <div className="notification-actions">
+                                                {!notification.read_at && (
+                                                    <button className="ghost-button" type="button" onClick={() => router.patch(`/notifications/${notification.id}/read`, {}, readOptions)}>
+                                                        <Check size={15} /> 标为已读
+                                                    </button>
+                                                )}
+                                                {notification.project_url && (
+                                                    <Link className="small-action" href={notification.project_url}>
+                                                        查看项目 <ExternalLink size={14} />
+                                                    </Link>
+                                                )}
+                                            </div>
                                         </td>
                                     </tr>
                                 ))}
@@ -86,7 +88,7 @@ export default function NotificationsIndex({ notifications, tenderNotifications,
                         </div>
                     </div>
                     <div className="table-scroll">
-                        <table className="data-table">
+                        <table className="data-table notifications-table">
                             <thead>
                                 <tr><th>状态</th><th>类型</th><th>招投标</th><th>提醒内容</th><th>截止/触发时间</th><th>操作</th></tr>
                             </thead>
@@ -94,7 +96,7 @@ export default function NotificationsIndex({ notifications, tenderNotifications,
                                 {tenderItems.map((notification) => (
                                     <tr key={notification.id}>
                                         <td>
-                                            <span className="pill">
+                                            <span className={`pill ${notification.status === 'resolved' ? 'is-resolved' : notification.read_at ? 'is-read' : 'is-unread'}`}>
                                                 {notification.status === 'resolved' ? '已处理' : notification.read_at ? '已读' : '未读'}
                                             </span>
                                         </td>
@@ -106,21 +108,23 @@ export default function NotificationsIndex({ notifications, tenderNotifications,
                                         <td>{notification.message}</td>
                                         <td>{formatTenderDate(notification.deadline_at || notification.triggered_at)}</td>
                                         <td>
-                                            {!notification.read_at && (
-                                                <button className="ghost-button" type="button" onClick={() => router.patch(notification.read_url, {}, readOptions)}>
-                                                    <Check size={15} /> 标为已读
-                                                </button>
-                                            )}
-                                            {notification.tender_url && (
-                                                <Link className="small-action" href={notification.tender_url}>
-                                                    查看招投标 <ExternalLink size={14} />
-                                                </Link>
-                                            )}
-                                            {notification.project_url && (
-                                                <Link className="small-action" href={notification.project_url}>
-                                                    查看项目 <ExternalLink size={14} />
-                                                </Link>
-                                            )}
+                                            <div className="notification-actions">
+                                                {!notification.read_at && (
+                                                    <button className="ghost-button" type="button" onClick={() => router.patch(notification.read_url, {}, readOptions)}>
+                                                        <Check size={15} /> 标为已读
+                                                    </button>
+                                                )}
+                                                {notification.tender_url && (
+                                                    <Link className="small-action" href={notification.tender_url}>
+                                                        查看招投标 <ExternalLink size={14} />
+                                                    </Link>
+                                                )}
+                                                {notification.project_url && (
+                                                    <Link className="small-action" href={notification.project_url}>
+                                                        查看项目 <ExternalLink size={14} />
+                                                    </Link>
+                                                )}
+                                            </div>
                                         </td>
                                     </tr>
                                 ))}
