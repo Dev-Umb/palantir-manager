@@ -6,6 +6,7 @@ use App\Ai\Agents\QuotationAssistant;
 use App\Models\QuotationArchive;
 use App\Models\Role;
 use App\Models\User;
+use App\Support\QuotationAccess;
 use App\Support\QuotationMarketSearch;
 use App\Support\QuotationTokens;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -49,8 +50,35 @@ class QuotationFeatureTest extends TestCase
         return $this->postJson('/quotations/calculate', ['params' => $params, 'fee_token' => $prices['fee'], 'steel_token' => $prices['steel'], 'params_confirmed' => true])->assertOk()->json();
     }
 
+    public function test_web_quotation_entry_is_hidden_and_closed_by_default_while_preserving_archives(): void
+    {
+        $sales = $this->salesperson();
+        $admin = $this->salesperson('admin');
+        $archive = QuotationArchive::create([
+            'user_id' => $sales->id,
+            'adoption_key' => (string) Str::uuid(),
+            'title' => '历史保留报价',
+            'snapshot' => ['version' => 1, 'params' => ['product' => '现浇梁模板']],
+            'snapshot_hash' => hash('sha256', 'retained-archive'),
+        ]);
+
+        $this->assertFalse(config('quotation.web_enabled'));
+        $this->assertTrue(QuotationAccess::allows($sales));
+        $this->assertTrue(QuotationAccess::allows($admin));
+
+        $this->actingAs($sales)->get('/settings')->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('nav', fn ($nav) => collect($nav)->contains(fn ($item) => $item['key'] === 'quotations' && $item['visible'] === false)));
+
+        $this->actingAs($sales)->get('/quotations')->assertNotFound();
+        $this->actingAs($sales)->getJson('/quotations/archives')->assertNotFound();
+        $this->actingAs($sales)->postJson('/quotations/calculate', [])->assertNotFound();
+        $this->actingAs($admin)->get('/quotations')->assertNotFound();
+        $this->assertDatabaseHas('quotation_archives', ['id' => $archive->id, 'title' => '历史保留报价']);
+    }
+
     public function test_independent_entry_preserves_main_navigation_and_denies_unrelated_roles(): void
     {
+        config(['quotation.web_enabled' => true]);
         $this->get('/quotations')->assertRedirect('/login');
         $user = $this->salesperson();
         $this->actingAs($user)->get('/quotations')->assertOk()->assertSee(Vite::asset('resources/css/app.css'), false)->assertInertia(fn (Assert $page) => $page->component('Quotations/Index')->where('owner.id', $user->id)->where('nav', fn ($nav) => collect($nav)->contains(fn ($item) => $item['key'] === 'quotations' && $item['visible']) && collect($nav)->contains('key', 'ai') && collect($nav)->contains('key', 'hub')));
@@ -60,6 +88,7 @@ class QuotationFeatureTest extends TestCase
 
     public function test_server_calculation_confirmations_and_immutable_idempotent_archive(): void
     {
+        config(['quotation.web_enabled' => true]);
         $user = $this->salesperson();
         $preview = $this->preview($user, $this->params());
         $this->assertSame(42927400, $preview['snapshot']['calculation']['total_cents']);
@@ -79,6 +108,7 @@ class QuotationFeatureTest extends TestCase
 
     public function test_archives_preview_and_price_tokens_are_isolated_even_for_administrators(): void
     {
+        config(['quotation.web_enabled' => true]);
         $owner = $this->salesperson();
         $preview = $this->preview($owner, $this->params());
         $id = $this->postJson('/quotations/adopt', ['preview_token' => $preview['preview_token'], 'title' => '个人报价', 'adoption_key' => (string) Str::uuid()])->assertCreated()->json('archive.id');
@@ -92,6 +122,7 @@ class QuotationFeatureTest extends TestCase
 
     public function test_price_context_change_expiry_and_unconfirmed_inputs_cannot_calculate(): void
     {
+        config(['quotation.web_enabled' => true]);
         $user = $this->salesperson();
         $params = $this->params();
         $tokens = app(QuotationTokens::class);
@@ -107,6 +138,7 @@ class QuotationFeatureTest extends TestCase
 
     public function test_unknown_quantity_zero_prices_tax_and_rental_units_have_distinct_semantics(): void
     {
+        config(['quotation.web_enabled' => true]);
         $user = $this->salesperson();
         $unit = $this->preview($user, $this->params(['mode' => 'unit', 'quantity' => null]), '0', '0');
         $this->assertNull($unit['snapshot']['calculation']['total_cents']);
@@ -121,6 +153,7 @@ class QuotationFeatureTest extends TestCase
 
     public function test_history_only_recommends_own_matching_fee_and_requires_confirmation(): void
     {
+        config(['quotation.web_enabled' => true]);
         $user = $this->salesperson();
         $preview = $this->preview($user, $this->params());
         $this->postJson('/quotations/adopt', ['preview_token' => $preview['preview_token'], 'title' => '历史模板', 'adoption_key' => (string) Str::uuid()])->assertCreated();
@@ -132,6 +165,7 @@ class QuotationFeatureTest extends TestCase
 
     public function test_ai_extracts_candidates_with_attachments_but_does_not_confirm_or_archive(): void
     {
+        config(['quotation.web_enabled' => true]);
         $user = $this->salesperson();
         QuotationAssistant::fake([['answer' => '已识别，请核对重量。', 'questions' => ['请确认税运口径？'], 'proposals' => [['field' => 'quantity', 'value' => '74', 'evidence' => '图纸标注74吨', 'confidence' => 'low']]]]);
         $this->actingAs($user)->post('/quotations/chat', ['message' => '识别图纸', 'attachments' => [UploadedFile::fake()->image('drawing.png')]], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('proposals.0.confidence', 'low');
@@ -142,6 +176,7 @@ class QuotationFeatureTest extends TestCase
 
     public function test_market_suggestion_has_verified_source_and_cannot_be_forged_or_mix_units(): void
     {
+        config(['quotation.web_enabled' => true]);
         $user = $this->salesperson();
         $this->mock(QuotationMarketSearch::class, function ($mock): void {
             $mock->shouldReceive('search')->once()->andReturn(['candidates' => [['amount' => '3485', 'source' => 'internet', 'source_name' => '来源', 'date' => '2026-10-05', 'quote' => '原文', 'url' => 'https://www.mysteel.com/price']], 'sources' => [], 'limitations' => []]);
@@ -154,6 +189,7 @@ class QuotationFeatureTest extends TestCase
 
     public function test_csv_preserves_unknown_totals_and_neutralizes_formulas(): void
     {
+        config(['quotation.web_enabled' => true]);
         $user = $this->salesperson();
         $preview = $this->preview($user, $this->params(['mode' => 'unit', 'quantity' => null, 'customer' => '=HYPERLINK("evil")']));
         $response = $this->post('/quotations/export', ['preview_token' => $preview['preview_token']])->assertOk();

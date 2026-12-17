@@ -7,47 +7,59 @@ import Layout from './Layout';
 
 const layoutUser = vi.hoisted(() => ({name: '技术员'}));
 const routerMock = vi.hoisted(() => ({ post: vi.fn(), visit: vi.fn() }));
+const pageState = vi.hoisted(() => ({
+    url: '/objects/drawing',
+    nav: null,
+}));
+
+const defaultNav = [{
+    key: 'ontology',
+    label: '本体工作台',
+    href: '/objects',
+    visible: true,
+    children: [{
+        label: '履约',
+        items: [{
+            label: '技术图纸与方案',
+            href: '/objects/drawing',
+            new_task_count: 3,
+        }],
+    }],
+}, {
+    key: 'rbac',
+    label: '用户与权限',
+    href: '/admin/rbac',
+    visible: true,
+    mobile_priority: 80,
+}, {
+    key: 'ai',
+    label: 'AI 数据助手',
+    href: '/ai',
+    visible: true,
+    mobile_priority: 60,
+}, {
+    key: 'team-log',
+    label: '现场报工',
+    href: '/team-log',
+    visible: true,
+    mobile_priority: 35,
+}, {
+    key: 'quotations',
+    label: '参考报价',
+    href: '/quotations',
+    visible: false,
+    mobile_priority: 62,
+}];
 
 vi.mock('@inertiajs/react', () => ({
     Link: ({ href, children, ...props }) => <a href={href} {...props}>{children}</a>,
     router: routerMock,
     usePage: () => ({
-        url: '/objects/drawing',
+        url: pageState.url,
         props: {
             auth: { user: layoutUser, roles: [{ id: 1, label: '技术' }] },
             flash: {},
-            nav: [{
-                key: 'ontology',
-                label: '本体工作台',
-                href: '/objects',
-                visible: true,
-                children: [{
-                    label: '履约',
-                    items: [{
-                        label: '技术图纸与方案',
-                        href: '/objects/drawing',
-                        new_task_count: 3,
-                    }],
-                }],
-            }, {
-                key: 'rbac',
-                label: '用户与权限',
-                href: '/admin/rbac',
-                visible: true,
-                mobile_priority: 80,
-            }, {
-                key: 'ai',
-                label: 'AI 数据助手',
-                href: '/ai',
-                visible: true,
-                mobile_priority: 60,
-            }, {
-                key: 'team-log',
-                label: '现场报工',
-                href: '/team-log',
-                visible: true,
-                mobile_priority: 35,
-            }],
+            nav: pageState.nav || defaultNav,
         },
     }),
 }));
@@ -56,6 +68,8 @@ describe('Layout workflow task navigation', () => {
     afterEach(() => {
         cleanup();
         vi.clearAllMocks();
+        pageState.url = '/objects/drawing';
+        pageState.nav = null;
         try { window.localStorage.removeItem('palantir.rail-compact'); } catch { /* noop */ }
     });
 
@@ -152,9 +166,31 @@ describe('Layout workflow task navigation', () => {
         expect(screen.queryByRole('dialog', { name: '快捷跳转' })).toBeNull();
 
         fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
-        expect(screen.getByRole('dialog', { name: '快捷跳转' })).not.toBeNull();
+        const reopened = screen.getByRole('dialog', { name: '快捷跳转' });
+        expect(reopened).not.toBeNull();
+        expect(within(reopened).queryByRole('option', { name: /参考报价/ })).toBeNull();
+        expect(screen.queryByRole('link', { name: '参考报价' })).toBeNull();
         fireEvent.keyDown(document, { key: 'Escape' });
         expect(screen.queryByRole('dialog', { name: '快捷跳转' })).toBeNull();
+    });
+
+    it('groups procurement hub sub-navigation cleanly with a dedicated return section', () => {
+        pageState.url = '/procurement-hub';
+        pageState.nav = [
+            { key: 'hub', label: '招采信息', href: '/procurement-hub', exact: true, visible: true },
+            { key: 'hub-batches', label: '上传批次', href: '/procurement-hub/batches', visible: true },
+            { key: 'hub-clients', label: '采集端管理', href: '/procurement-hub/clients', visible: true },
+            { key: 'workspace', label: '返回工作台', href: '/dashboard', visible: true },
+        ];
+
+        const { container } = render(<Layout title="招采信息" eyebrow="招采信息中心"><div>内容</div></Layout>);
+        const sections = [...container.querySelectorAll('.desktop-rail .nav-section')];
+        expect(sections.map((section) => section.querySelector('.nav-section-label')?.textContent)).toEqual([
+            '招采信息中心',
+            '返回主平台',
+        ]);
+        expect(sections.at(-1)).toHaveClass('nav-section-system');
+        expect(within(sections.at(-1)).getByRole('link', { name: '返回工作台' }).getAttribute('href')).toBe('/dashboard');
     });
 });
 

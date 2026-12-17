@@ -24,6 +24,7 @@ class NavigationContractTest extends TestCase
             ->has('auth')->has('flash')->has('notificationUnreadCount')
             ->has('nav', 15)
             ->where('nav.13.key', 'quotations')
+            ->where('nav.13.visible', false)
             ->where('nav.14.key', 'website-inquiries')
             ->where('nav.14.visible', true)
             ->where('nav.2.key', 'reimbursements')

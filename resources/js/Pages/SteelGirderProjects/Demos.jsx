@@ -40,7 +40,7 @@ export default function Demos({ sites = [], site, deployments = [], events = {},
     }
     const live = deployments.find(d => d.id === site?.current_id);
     const matches = sites.filter(s => s.name.toLowerCase().includes(query.toLowerCase()));
-    return <Layout hideHeader><Head title={(site?.name || '演示站点') + ' · 钢箱梁工作台'} /><SteelGirderNavigation />
+    return <Layout title="演示发布" eyebrow="钢箱梁工作台" hideHeader><Head title={(site?.name || '演示站点') + ' · 钢箱梁工作台'} /><SteelGirderNavigation />
         <main className="demo-studio"><header className="ds-header">
             {site && <Link className="ds-back" href={root}><ArrowLeft size={15} />全部站点</Link>}
             <div className="ds-heading"><div className="ds-title"><span className="ds-icon"><Box /></span><h1>{site?.name || '演示站点'}</h1></div>

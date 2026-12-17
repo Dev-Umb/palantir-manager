@@ -215,7 +215,7 @@ export default function WebsiteInquiries({ base }) {
     },[base, filter, page, reference, epoch]);
     useRefresh(load, 7000);
     const change = (key, query = '')=>{setSelected(null);setFilter(key);setPage(1);setReference(query);setData(null);};
-    return <Layout title="官网咨询" eyebrow="海外业务" hideHeader>
+    return <Layout title="官网咨询" eyebrow="核心业务" hideHeader>
         <Head title="官网咨询" />
         <div className={'wi '+(selected?'wi-selected':'')}>
             <div className="wi-top"><div><h1>官网咨询</h1><span>{data ? (data.unread ? data.unread+' 条未读' : '暂无未读') : '加载中'}</span></div>

@@ -18,6 +18,7 @@ class QuotationProjectBoundaryTest extends TestCase
 
     public function test_project_picker_respects_existing_salesperson_visibility(): void
     {
+        config(['quotation.web_enabled' => true]);
         $this->seed(XycPrototypeSeeder::class);
         $user = User::where('email', 'business@xyc.test')->first();
         if (! $user) {

@@ -160,7 +160,7 @@ class HandleInertiaRequests extends Middleware
                     $can('steel-girder-projects.view') && $can('steel-girder-projects.manage') ? ['label' => '演示发布', 'href' => route('steel-girder-projects.demos.index')] : null,
                 ]))]],
             ],
-            ['key' => 'quotations', 'label' => '参考报价', 'href' => route('quotations.index'), 'visible' => QuotationAccess::allows($request->user()), 'mobile_priority' => 62],
+            ['key' => 'quotations', 'label' => '参考报价', 'href' => route('quotations.index'), 'visible' => config('quotation.web_enabled') === true && QuotationAccess::allows($request->user()), 'mobile_priority' => 62],
             ...(in_array('admin', $roles, true) ? [
                 ['key' => 'website-inquiries', 'label' => '官网咨询', 'href' => route('website.inbox.index'), 'visible' => true, 'mobile_priority' => 75],
             ] : []),

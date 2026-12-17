@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'web_enabled' => filter_var(env('QUOTATION_WEB_ENABLED', false), FILTER_VALIDATE_BOOL),
     'excel_assistant' => [
         'enabled' => env('QUOTATION_EXCEL_ENABLED', true),
         'max_file_bytes' => 20 * 1024 * 1024,

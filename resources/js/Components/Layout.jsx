@@ -1,5 +1,6 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import {
+    ArrowLeft,
     BarChart3,
     Bell,
     Bot,
@@ -42,6 +43,7 @@ const iconFor = {
     hub: Radar,
     'hub-batches': Layers,
     'hub-clients': Factory,
+    workspace: ArrowLeft,
     quotations: Tag,
     'website-inquiries': MessageSquare,
     'finance-shipments': Truck,
@@ -64,6 +66,17 @@ const NAV_SECTION_DEFINITIONS = [
 const SYSTEM_NAV_KEYS = ['rbac', 'settings'];
 
 function groupDesktopNav(visibleNav) {
+    const workspaceReturn = visibleNav.find((item) => item.key === 'workspace');
+    if (workspaceReturn) {
+        const hubItems = visibleNav.filter((item) => item.key !== 'workspace');
+        const sections = [];
+        if (hubItems.length > 0) {
+            sections.push({ key: 'hub-workspace', label: '招采信息中心', items: hubItems });
+        }
+        sections.push({ key: 'hub-return', label: '返回主平台', items: [workspaceReturn], system: true });
+        return sections;
+    }
+
     const sections = NAV_SECTION_DEFINITIONS.map((section) => ({
         key: section.key,
         label: section.label,

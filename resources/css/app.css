@@ -1310,27 +1310,58 @@ button:not(:where(.ghost-button, .icon-danger, .icon-success, .icon-warning, .co
 .customer-project-history > p { margin: 0; }
 
 .user-list { display: grid; gap: 10px; }
-.user-row { display: grid; grid-template-columns: 220px minmax(0, 1fr) 150px; gap: 16px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); }
+.user-row {
+    display: grid;
+    grid-template-columns: minmax(190px, 230px) minmax(0, 1fr) 168px;
+    gap: 16px;
+    align-items: center;
+    padding: 15px 16px;
+    border: 1px solid #e1e8f0;
+    border-radius: 10px;
+    background: #fcfdff;
+    transition: border-color .14s ease, box-shadow .14s ease, background-color .14s ease;
+}
+.user-row:hover { border-color: #c2d6e7; background: #fff; box-shadow: 0 2px 8px rgba(15, 23, 42, .05); }
 .user-row strong, .user-row span { display: block; }
-.user-row span { color: var(--muted); margin-top: 3px; }
-.user-row small { display: block; margin-top: 6px; color: var(--steel); font-size: 11px; font-weight: 650; }
+.user-row strong { font-size: 14px; font-weight: 700; color: var(--ink); }
+.user-row span { color: var(--muted); margin-top: 3px; font-size: 12px; }
+.user-row small { display: block; margin-top: 5px; color: var(--steel); font-size: 11px; font-weight: 650; }
 .check-row { display: flex; gap: 7px; flex-wrap: wrap; }
-.check-row label, .permission-matrix label { min-height: 34px; display: inline-flex; align-items: center; gap: 7px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; color: #526174; background: #fff; cursor: pointer; }
-.check-row label:has(input:checked), .permission-matrix label:has(input:checked) { border-color: #b8d3e6; color: var(--steel); background: var(--steel-2); }
-.check-row input, .permission-matrix input { width: 16px; height: 16px; min-height: 16px; margin: 0; accent-color: var(--steel); }
-.user-row-actions, .role-card-actions { display: grid; justify-items: stretch; gap: 7px; }
-.unsaved-badge { color: var(--amber) !important; font-size: 11px; font-weight: 700; text-align: center; }
-.role-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-.role-card { border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; background: #fbfcfd; }
-.role-card[open] { grid-column: 1 / -1; }
-.role-card > summary { list-style: none; cursor: pointer; margin-bottom: 0; }
+.check-row label, .permission-matrix label {
+    min-height: 32px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border: 1px solid #d6dde5;
+    border-radius: 7px;
+    color: #475467;
+    background: #fff;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color .14s ease, border-color .14s ease, color .14s ease;
+}
+.check-row label:hover, .permission-matrix label:hover { border-color: #b8d3e6; background: #f5f9fc; }
+.check-row label:has(input:checked), .permission-matrix label:has(input:checked) { border-color: #a9cbe2; color: var(--steel); background: var(--steel-2); font-weight: 650; }
+.check-row input, .permission-matrix input { width: 15px; height: 15px; min-height: 15px; margin: 0; accent-color: var(--steel); }
+.user-row-actions, .role-card-actions { display: grid; justify-items: stretch; gap: 6px; }
+.user-row-actions button { min-height: 32px; padding: 5px 10px; font-size: 12px; }
+.unsaved-badge { color: var(--amber) !important; background: var(--amber-bg); border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 700; text-align: center; }
+.role-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.role-card { border: 1px solid #dce4ed; border-radius: 10px; padding: 14px 16px; background: #fbfcfd; transition: border-color .15s ease, box-shadow .15s ease; }
+.role-card:hover { border-color: #c1d5e6; }
+.role-card[open] { grid-column: 1 / -1; background: #fff; border-color: #b7cfe2; box-shadow: 0 4px 14px rgba(15, 23, 42, .06); }
+.role-card > summary { list-style: none; cursor: pointer; margin-bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .role-card > summary::-webkit-details-marker { display: none; }
-.role-card[open] > summary { margin-bottom: 12px; }
+.role-card[open] > summary { margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid #e7edf3; }
 .role-card-head strong, .role-card-head span { display: block; }
-.role-card-head span { color: var(--muted); margin-top: 4px; }
-.permission-matrix { max-height: 360px; overflow: auto; display: grid; gap: 12px; padding-right: 4px; }
-.permission-matrix h4 { margin: 0 0 6px; color: var(--ink); }
-.permission-matrix section { display: flex; flex-wrap: wrap; gap: 7px; border-top: 1px solid var(--line); padding-top: 10px; }
+.role-card-head strong { font-size: 14px; color: var(--ink); }
+.role-card-head span { color: var(--muted); margin-top: 3px; font-size: 12px; }
+.permission-matrix { max-height: 380px; overflow: auto; display: grid; gap: 12px; padding-right: 4px; }
+.permission-matrix h4 { margin: 0 0 6px; color: #364152; font-size: 12px; font-weight: 700; }
+.permission-matrix section { display: flex; flex-wrap: wrap; gap: 7px; border-top: 1px solid #e7edf3; padding-top: 10px; }
+.permission-matrix section:first-child { border-top: 0; padding-top: 0; }
 .permission-matrix section h4 { flex-basis: 100%; }
 .role-card-actions { grid-template-columns: minmax(0, 1fr) auto; align-items: center; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 
@@ -1993,12 +2024,19 @@ button:not(:where(.ghost-button, .icon-danger, .icon-success, .icon-warning, .co
     .contact-modal-detail dl > div { grid-template-columns: 92px minmax(0, 1fr); gap: 10px; }
 }
 
-.account-settings { max-width: 760px; }
+.account-settings { max-width: 820px; display: grid; gap: 16px; }
+.account-settings .surface { margin-bottom: 0; padding: 20px 22px; border-radius: 12px; }
+.account-settings .section-head { margin-bottom: 8px; }
+.account-settings .surface > .muted { margin: 0 0 16px; font-size: 13px; }
 .account-form { display: grid; gap: 14px; max-width: 520px; }
 .account-form label { display: grid; gap: 6px; min-width: 0; }
-.account-form label > span { font-size: 13px; font-weight: 600; }
-.account-form input { width: 100%; min-width: 0; }
+.account-form label > span { font-size: 12px; font-weight: 650; color: #475467; }
+.account-form input { width: 100%; min-width: 0; border-radius: 8px; }
 .account-form .form-error { margin: 0; }
+@container app-layout (max-width: 980px) {
+    .user-row { grid-template-columns: 1fr; gap: 12px; }
+    .user-row-actions { grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
+}
 @container app-layout (max-width: 700px) {
     .account-settings { min-width: 0; overflow-wrap: anywhere; }
     .account-settings .surface { padding: 16px; }
