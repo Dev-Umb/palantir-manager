@@ -194,6 +194,40 @@ test('signed direct upload restricts host and strips app cookies and CSRF header
  assert.ok(aborted);assert.equal(confirmations,2);assert.equal(awake.at(-1),false);assert.equal(p.pending.length,0);
 });
 
+test('selection across 25 pages keeps 500 originals and rejects a 501st by tap and select-all',async()=>{
+ const rows=Array.from({length:501},(_,i)=>invoice(String(i+1)));
+ const {p,api,wx,calls,visits}=setup(rows);
+ const notices=[],request=api.request;
+ wx.showToast=o=>notices.push(o.title);
+ api.request=async(url,method,data)=>{
+  const result=await request(url,method,data);
+  if(result.records){
+   const page=Number(new URLSearchParams(url.split('?')[1]).get('page'));
+   result.records={data:rows.slice((page-1)*20,page*20),total:rows.length,current_page:page,last_page:26};
+  }
+  return result;
+ };
+ await p.onShow();
+ for(let page=1;page<25;page++)await p.more();
+ p.toggleSelectAll();
+ assert.equal(p.data.selectedCount,500);
+ assert.equal(p.data.selectedAmount,'6250.00');
+ assert.equal(p.data.allSelected,true);
+ await p.more();
+ p.toggleSelect(event('501'));
+ p.toggleSelectAll();
+ assert.equal(notices.length,2);
+ assert.ok(notices.every(title=>title.includes('500')));
+ assert.equal(p.data.selectedCount,500);
+ assert.equal(p.data.allSelected,false);
+ p.toggleSelect(event('1'));p.toggleSelect(event('501'));
+ await p.createDraft();
+ const drafts=calls.filter(c=>c.url===base+'/drafts');
+ assert.equal(drafts.length,1);
+ assert.deepEqual(Array.from(drafts[0].data.item_ids),rows.slice(1).map(r=>r.id));
+ assert.deepEqual(visits,['/pages/reimbursements/form?draft=draft-1']);
+});
+
 test('filtered selection excludes processing, totals across chips, submits once and opens the existing draft',async()=>{
  const rows=[invoice('a'),invoice('b',{recognition_status:'failed',amount_cents:null}),invoice('c',{recognition_status:'processing'})];
  const {p,calls,visits}=setup(rows);

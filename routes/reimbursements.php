@@ -13,8 +13,8 @@ Route::middleware(['auth', 'reimbursement-access'])->prefix('reimbursements')->n
     Route::post('/drafts', [ReimbursementDraftController::class, 'store'])->middleware('throttle:120,1')->name('drafts.store');
     Route::prefix('invoice-station')->name('invoice-station.')->group(function (): void {
         Route::get('/', [InvoiceStationController::class, 'index'])->name('index');
-        Route::post('/uploads/reserve', [InvoiceStationController::class, 'reserve'])->middleware('throttle:240,1')->name('reserve');
-        Route::post('/uploads/confirm', [InvoiceStationController::class, 'confirm'])->middleware('throttle:240,1')->name('confirm');
+        Route::post('/uploads/reserve', [InvoiceStationController::class, 'reserve'])->middleware('throttle:240,1,station-files')->name('reserve');
+        Route::post('/uploads/confirm', [InvoiceStationController::class, 'confirm'])->middleware('throttle:240,1,station-files')->name('confirm');
         Route::get('/{item}/preview', [InvoiceStationController::class, 'preview'])->whereUuid('item')->name('preview');
         Route::put('/{item}', [InvoiceStationController::class, 'update'])->whereUuid('item')->middleware('throttle:120,1')->name('update');
         Route::post('/{item}/retry', [InvoiceStationController::class, 'retry'])->whereUuid('item')->middleware('throttle:30,1')->name('retry');

@@ -18,6 +18,7 @@ const expenseCategories = [
 ];
 const otherCategory = '其他费用';
 const categoryLabels=[...expenseCategories.map(([label])=>label),otherCategory];
+const maxBatchFiles = 500;
 const attachmentFoldLimit = 3;
 function expenseCategory(item) {
  if (categoryLabels.includes(item.category)) return item.category;
@@ -159,4 +160,4 @@ function directUpload(wx,api,setTimeout){
  },
  };
 }
-module.exports={directUpload,workspace,canViewReimbursements,categoryLabels,expenseCategory,attachmentFoldLimit,shortDescription,expenseSummary,isAdmin,validInvoiceDate,invoiceDescription,timestamp,cents,money,uuid,display,download,states};
+module.exports={directUpload,workspace,canViewReimbursements,categoryLabels,expenseCategory,maxBatchFiles,attachmentFoldLimit,shortDescription,expenseSummary,isAdmin,validInvoiceDate,invoiceDescription,timestamp,cents,money,uuid,display,download,states};

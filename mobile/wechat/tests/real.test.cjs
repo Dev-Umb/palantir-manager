@@ -5,6 +5,20 @@ global.wx={request(options){calls.push(options);const next=queue.shift();if(type
 function reset(){api.clear();calls=[];queue=[];}
 const boot={csrfToken:'test-csrf',version:'test-version',user:{id:1,permissions:['object.project.view']}};
 async function signed(){queue.push({data:boot});await api.session();}
+test('only large batch submissions get extra time for original verification',async()=>{
+ reset();
+ const batch={batch_review_confirmed:true,items:Array.from({length:500},(_,i)=>({attachments:[String(i)]}))};
+ for(const [path,data,timeout] of [
+  ['/reimbursements',batch,120000],
+  ['/reimbursements',{...batch,items:batch.items.slice(0,100)},20000],
+  ['/reimbursements',{manual_submission:true,items:batch.items},20000],
+  ['/reimbursements/invoice-station/drafts',batch,20000],
+ ]){
+  queue.push({data:{}});
+  await api.request(path,'POST',data);
+  assert.equal(calls.at(-1).timeout,timeout);
+ }
+});
 test('fixed origin, cookie scope, CSRF and no credentials persisted',async()=>{reset();queue.push({data:boot,cookies:['session=a; Path=/; Secure; HttpOnly','foreign=secret; Domain=evil.example; Path=/','private=x; Path=/private','expired=x; Max-Age=0; Path=/']});await api.session();queue.push({data:{props:{records:[]}}});await api.page('/objects/project');assert.equal(calls[1].url,'https://palantir.umb.ink/objects/project');assert.equal(calls[1].header.Cookie,'session=a');assert.equal(calls[1].header['X-CSRF-TOKEN'],'test-csrf');assert.equal(calls[1].header['X-Inertia-Version'],'test-version');assert.throws(()=>api.request('//evil.example'),/无效/);assert.throws(()=>api.request('https://evil.example'),/无效/);assert.throws(()=>api.request('/\\evil.example'),/无效/);});
 test('login uses bootstrap, trimmed email and returns server identity',async()=>{reset();queue.push({data:{...boot,user:null}},{data:boot});await api.login(' admin@example.test ','not-a-real-secret');assert.equal(calls[1].method,'POST');assert.deepEqual(calls[1].data,{email:'admin@example.test',password:'not-a-real-secret'});assert.equal(api.user().id,1);});
 test('409 recovers once without logging out; repeated 409 surfaces error',async()=>{reset();await signed();queue.push({statusCode:409,data:{}},{data:{...boot,version:'new'}},{data:{props:{value:7}}});assert.deepEqual(await api.page('/dashboard'),{value:7});assert.equal(calls.at(-1).header['X-Inertia-Version'],'new');queue.push({statusCode:409,data:{}},{data:boot},{statusCode:409,data:{}});await assert.rejects(api.page('/dashboard'));assert.equal(api.user().id,1);});

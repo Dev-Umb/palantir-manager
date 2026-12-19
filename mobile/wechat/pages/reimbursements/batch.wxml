@@ -10,10 +10,14 @@
  <block wx:else>
   <view wx:if="{{stationEnabled && !busy && !handedOff}}" class="station-bridge" role="button" hover-class="tap-active" hover-stay-time="120" bindtap="pickStation">
    <view class="bridge-copy"><view class="bridge-title"><text class="bridge-badge">推荐</text>从发票站快速选票</view>
-    <view class="bridge-detail">当前有 <text style="font-weight:700">{{stationCount}}</text> 份已识别待报销发票（¥{{stationAmount}}），勾选后秒生成草稿</view></view>
+    <view class="bridge-detail">
+     <text>已识别待报销 <text style="font-weight:700">{{stationCount}}</text> 份（¥{{stationAmount}}）</text>
+     <view>每单最多选 {{maxBatchFiles}} 份，勾选后生成草稿</view>
+    </view>
+   </view>
    <text class="bridge-link">去选取 ›</text>
   </view>
-  <view wx:if="{{!busy}}" class="box"><view class="heading">选择报销凭证（单批上限 300 份）</view><view class="sub">支持电子发票 PDF、快递发货单、微信支付截图及纸质收据照片。单份 ≤100 MB，每批 ≤1 GB，原件随草稿保留。</view><button class="add-files" bindtap="choose">＋ 继续添加发票 / 发货单 / 支付截图</button></view>
+  <view wx:if="{{!busy}}" class="box"><view class="heading">选择报销凭证（单批上限 {{maxBatchFiles}} 份）</view><view class="sub">微信聊天每次最多选 100 份，可分次添加到同一批。支持电子发票 PDF、快递发货单、微信支付截图及纸质收据照片。单份 ≤100 MB，每批 ≤1 GB，原件随草稿保留。</view><button class="add-files" bindtap="choose">＋ 继续添加发票 / 发货单 / 支付截图</button></view>
   <view wx:if="{{error}}" class="error">{{error}}</view>
   <view wx:if="{{count}}" class="box"><view class="row"><view class="heading">{{busy?'正在上传所有凭证…':'待上传清单'}}</view><text wx:if="{{busy && screenAwake}}" class="awake-badge">屏幕已保持常亮</text><text wx:else class="batch-count">{{count}} 份 · {{megabytes}} MB</text></view><view wx:if="{{!busy}}" class="file-totals"><view>PDF 文件<text>{{pdfCount}} 份</text></view><view>图片凭证<text>{{count-pdfCount}} 份</text></view></view>
    <block wx:if="{{busy || completed}}"><view class="collection-track"><view style="width:{{percent}}%"/></view><view class="batch-count">已上传 {{completed}} / {{count}} 份（{{percent}}%）</view><view class="sub" wx:if="{{busy}}">上传中请保持前台 · 最多 5 路并发</view></block>

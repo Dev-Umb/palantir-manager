@@ -37,7 +37,7 @@ function card(item, checked) {
 
 Page({
  data:{
-  pickMode:false,tab:'available',tabs:[],summary:{},totalAmount:'0.00',category:'全部',chips:['全部'],
+  pickMode:false,maxBatchFiles:oa.maxBatchFiles,tab:'available',tabs:[],summary:{},totalAmount:'0.00',category:'全部',chips:['全部'],
   months:[],monthLabels:['全部月份'],monthIndex:0,groups:[],total:0,hasMore:false,loading:true,error:'',
   selectedCount:0,selectedAmount:'0.00',hasAttention:false,selectableCount:0,allSelected:false,
   busy:false,uploadCount:0,completed:0,percent:0,failedCount:0,uploadError:'',screenAwake:false,
@@ -159,17 +159,17 @@ Page({
   const item=this.rows.get(e.currentTarget.dataset.id);
   if(!item||!canSelect(item)||this.data.creating)return;
   if(this.selected.has(item.id))this.selected.delete(item.id);
-  else if(this.selected.size===100)return this.limit();
+  else if(this.selected.size>=oa.maxBatchFiles)return this.limit();
   else this.selected.set(item.id,item);
   this.renderCards();
  },
- limit(){wx.showToast({title:'每次最多选择 100 份',icon:'none'});},
+ limit(){wx.showToast({title:'每单最多选择 '+oa.maxBatchFiles+' 份发票',icon:'none'});},
  toggleSelectAll(){
   if(this.data.creating)return;
   for(const item of this.rows.values()){
    if(!canSelect(item))continue;
    if(this.data.allSelected)this.selected.delete(item.id);
-   else if(!this.selected.has(item.id)&&this.selected.size===100){this.limit();break;}
+   else if(!this.selected.has(item.id)&&this.selected.size>=oa.maxBatchFiles){this.limit();break;}
    else this.selected.set(item.id,item);
   }
   this.renderCards();
