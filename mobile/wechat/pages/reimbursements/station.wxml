@@ -14,7 +14,7 @@
     <button class="cta upload" bindtap="choose" disabled="{{busy}}">＋ 上传发票</button>
    </view>
    <view wx:if="{{summary.processing_count}}" class="inline recognizing"><view class="spinner"/>{{summary.processing_count}} 份发票正在后台 AI 识别归类，可先离开页面</view>
-   <view wx:else class="guide">随下载随传，自动识别分类/日期/金额，点击任意发票可预览原件</view>
+   <view wx:else class="guide">随下载随传，自动识别分类、日期和金额，点击发票预览原件</view>
   </view>
   <view wx:if="{{busy || failedCount || uploadError}}" class="panel upload-progress">
    <block wx:if="{{busy}}">
@@ -29,7 +29,7 @@
   </view>
   <view>
    <view class="between">
-    <view class="inline">
+    <view class="inline flex-copy">
      <picker range="{{monthLabels}}" value="{{monthIndex}}" bindchange="setMonth"><view class="month-picker inline">{{monthLabels[monthIndex]}}<view class="down-arrow"/></view></picker>
      <text class="muted-copy">筛选出 {{total}} 份</text>
     </view>
@@ -61,7 +61,10 @@
      </view>
      <view class="invoice-summary truncate">{{item.summary||item.name}}</view>
      <view class="between file-meta">
-      <text class="truncate flex-copy">{{item.date}} · {{item.name}}</text>
+      <view class="file-info flex-copy">
+       <text class="file-date">{{item.date}}</text>
+       <text class="file-name truncate">· {{item.name}}</text>
+      </view>
       <view class="inline card-links">
        <button wx:if="{{item.editable}}" class="link edit-link" catchtap="openEdit" data-id="{{item.id}}">编辑</button>
        <text>预览 ›</text>
@@ -92,7 +95,10 @@
 </scroll-view>
 
 <view wx:if="{{selectedCount && tab==='available'}}" class="between selection-bar">
- <view><view class="selection-count">已选 <text>{{selectedCount}}</text> 份{{hasAttention?'（含待核对）':''}}</view><view class="selection-money">¥{{selectedAmount}}</view></view>
+ <view class="flex-copy">
+  <text class="selection-count">已选 <text>{{selectedCount}}</text> 份{{hasAttention?'（含待核对）':''}}</text>
+  <view class="selection-money">¥{{selectedAmount}}</view>
+ </view>
  <button class="cta" bindtap="createDraft" disabled="{{creating || busy}}" loading="{{creating}}">批量报销 ({{selectedCount}})</button>
 </view>
 
