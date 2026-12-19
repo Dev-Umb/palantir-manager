@@ -1,5 +1,31 @@
 const api=require('../../services/api'),u=require('../../utils/page'),oa=require('./common');
 const emptyItem=()=>({key:oa.uuid(),description:'',invoice_date:'',amount:'',attachments:[],failed:[]});
+function planInvoiceRemoval(rows,id){
+ const items=[];
+ let count=0,deduction=0,retained=0;
+ for(const row of rows){
+  const attachments=row.attachments.filter(file=>file.id!==id);
+  if(attachments.length===row.attachments.length){items.push(row);continue;}
+  if(attachments.length && row.evidence_source?.upload_id!==id){
+   items.push({...row,attachments});
+   continue;
+  }
+  count++;
+  deduction+=oa.cents(row.amount)||0;
+  if(attachments.length || row.failed?.length){
+   retained+=attachments.length+(row.failed?.length||0);
+   items.push({...emptyItem(),attachments,failed:row.failed||[]});
+  }
+ }
+ return {items,count,deduction,retained};
+}
+
+function confirmRemoval(title,content,confirmText){
+ return new Promise(resolve=>wx.showModal({
+  title,content,confirmText,confirmColor:'#c0392b',cancelText:'取消',
+  success:result=>resolve(result.confirm),fail:()=>resolve(false)
+ }));
+}
 function setFormData(setData, data, callback) {
  // Leave room for UTF-8 expansion and indexed paths under the 1 MiB setData limit.
  const budget=300*1024;
@@ -60,7 +86,7 @@ function ccChoices(options,selected,previous){
 
 Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:false,expenseGroups:[],attachmentCards:[],title:'',note:'',typeIndex:0,types:['差旅交通','客户招待','办公采购','其他'],items:[emptyItem()],cc:[],users:[],financeNames:'',unavailableCc:[],total:'0.00',busy:false,uploading:false,error:'',loading:false,draftStatus:'',draftConflict:false},
  onLoad(o){this.closed=false;this.ready=false;this.draftId=oa.uuid();this.draftRevision=0;
- const originalSetData=this.setData.bind(this);this.setData=(data,callback)=>{setFormData(originalSetData,data,callback);if(Object.prototype.hasOwnProperty.call(data,'items')){this.refreshAttachments();if(this.ready && this.data.batchId && !this.batchEvidence){const seen=new Set();for(const f of this.data.items.flatMap(r=>r.attachments)){if(seen.has(f.id))continue;seen.add(f.id);if(['queued','processing'].includes(f.evidence_status) && !f.evidencePolling && !f.evidenceLoaded)this.recognizeEvidence(f);}}}if(this.ready && ['title','note','typeIndex','items','cc'].some(k=>Object.prototype.hasOwnProperty.call(data,k)))this.scheduleDraft();};this.key=oa.uuid();this.epoch=api.epoch();this.clearDraft=api.onClear(()=>{clearTimeout(this.draftTimer);this.ready=false;this.draftRevision=0;this.saveRequest=null;this.localFiles=[];this.setData({cc:[],users:[],financeNames:'',unavailableCc:[],expenseEditor:null,previewRowKey:null,association:null,attachmentCards:[],reviewRows:[],rowViews:[],expenseGroups:[],pendingUploads:[]});this.cancelInvoiceReview();this.pending=null;this.previous=null;this.allowed=false;this.setData({busy:false,uploading:false});});u.attach(this,{items:[],users:[],title:'',note:'',cc:[],total:'0.00'});if(!u.requireLogin())return;u.run(this,async()=>{const options=await api.request('/reimbursements/options');if(this.closed || this.epoch!==api.epoch())return {};this.setData({types:options.types,typeLabels:options.types.map(t=>t==='差旅交通'?'差旅交通费':t)});this.template=options.wechat_template;this.allowed=options.capabilities.submit;if(!this.allowed)throw Error('当前账号不能发起报销');let values={items:this.data.items};let draftId=o.draft;if(!o.id && !draftId){const drafts=(await api.request('/reimbursements/drafts')).records.data;if(this.closed || this.epoch!==api.epoch())return {};if(drafts.length){const latest=drafts[0];const choice=await new Promise(resolve=>wx.showModal({title:'有未完成的报销草稿',content:(latest.payload.title||'未命名报销')+'\n保存于 '+oa.timestamp(latest.updated_at),confirmText:'继续编辑',cancelText:'新建报销',success:resolve,fail:()=>resolve({confirm:false})}));if(this.closed || this.epoch!==api.epoch())return {};if(choice.confirm)draftId=latest.id;}}if(draftId){const draft=(await api.request('/reimbursements/drafts/'+draftId)).draft;if(this.closed || this.epoch!==api.epoch())return {};this.draftId=draft.id;this.draftRevision=draft.revision;const r=draft.payload;if(r.reimbursement_id){const previous=(await api.request('/reimbursements/versions/'+draft.source_version_id)).record;if(this.closed || this.epoch!==api.epoch())return {};if(!previous.can_resubmit)throw Error('原申请已变化，请从报销清单重新打开');this.previous=previous;}values={batchId:draft.batch_id,batchPendingReview:draft.batch_pending_review,batchIssues:(draft.batch_issues||[]).join('；'),title:r.title||'',note:r.note||'',typeIndex:Math.max(0,this.data.types.indexOf(r.type)),items:r.items.map(i=>({...i,description:i.description||'',amount:i.amount||'',invoice_date:i.invoice_date||'',key:oa.uuid(),failed:[]})),cc:r.cc.map(String),draftStatus:'已保存',total:oa.money(r.items.reduce((sum,i)=>sum+(oa.cents(i.amount)||0),0))};}else if(o.id){const r=(await api.request('/reimbursements/versions/'+o.id)).record;if(this.closed || this.epoch!==api.epoch())return {};if(!r.can_resubmit)throw Error('此申请不可修改重提');this.previous=r;values={title:r.title,note:r.note,typeIndex:this.data.types.indexOf(r.type),items:r.items.map(i=>({...i,key:oa.uuid(),failed:[]})),cc:r.cc.map(p=>String(p.id)),total:oa.money(r.total_cents)};}if(this.closed || this.epoch!==api.epoch())return {};if(this.draftRevision)this.savedPayload=JSON.stringify(this.draftPayload({...this.data,...values}));this.ready=true;return {...values,...ccChoices(options,values.cc||[],this.previous)};});},onHide(){this.flushDraft().catch(()=>{});},onUnload(){clearTimeout(this.draftTimer);this.flushDraft().catch(()=>{});this.closed=true;this.cancelInvoiceReview();if(this.clearDraft)this.clearDraft();u.unload.call(this);},
+ const originalSetData=this.setData.bind(this);this.setData=(data,callback)=>{setFormData(originalSetData,data,callback);if(Object.prototype.hasOwnProperty.call(data,'items')){this.refreshAttachments();if(this.ready && this.data.batchId && !this.batchEvidence){const seen=new Set();for(const f of this.data.items.flatMap(r=>r.attachments)){if(seen.has(f.id))continue;seen.add(f.id);if(['queued','processing'].includes(f.evidence_status) && !f.evidencePolling && !f.evidenceLoaded)this.recognizeEvidence(f);}}}if(this.ready && ['title','note','typeIndex','items','cc'].some(k=>Object.prototype.hasOwnProperty.call(data,k)))this.scheduleDraft();};this.key=oa.uuid();this.epoch=api.epoch();this.clearDraft=api.onClear(()=>{clearTimeout(this.draftTimer);this.ready=false;this.draftRevision=0;this.saveRequest=null;this.localFiles=[];this.setData({cc:[],users:[],financeNames:'',unavailableCc:[],expenseEditor:null,previewRowKey:null,association:null,attachmentCards:[],reviewRows:[],rowViews:[],expenseGroups:[],pendingUploads:[]});this.cancelInvoiceReview();this.pending=null;this.previous=null;this.allowed=false;this.setData({busy:false,uploading:false});});u.attach(this,{items:[],users:[],title:'',note:'',cc:[],total:'0.00'});if(!u.requireLogin())return;u.run(this,async()=>{const options=await api.request('/reimbursements/options');if(this.closed || this.epoch!==api.epoch())return {};this.setData({types:options.types,typeLabels:options.types.map(t=>t==='差旅交通'?'差旅交通费':t)});this.template=options.wechat_template;this.allowed=options.capabilities.submit;if(!this.allowed)throw Error('当前账号不能发起报销');let values={items:this.data.items};let draftId=o.draft;if(!o.id && !draftId){const drafts=(await api.request('/reimbursements/drafts')).records.data;if(this.closed || this.epoch!==api.epoch())return {};if(drafts.length){const latest=drafts[0];const choice=await new Promise(resolve=>wx.showModal({title:'有未完成的报销草稿',content:(latest.payload.title||'未命名报销')+'\n保存于 '+oa.timestamp(latest.updated_at),confirmText:'继续编辑',cancelText:'新建报销',success:resolve,fail:()=>resolve({confirm:false})}));if(this.closed || this.epoch!==api.epoch())return {};if(choice.confirm)draftId=latest.id;}}if(draftId){const draft=(await api.request('/reimbursements/drafts/'+draftId)).draft;if(this.closed || this.epoch!==api.epoch())return {};this.draftId=draft.id;this.draftRevision=draft.revision;const r=draft.payload;if(r.reimbursement_id){const previous=(await api.request('/reimbursements/versions/'+draft.source_version_id)).record;if(this.closed || this.epoch!==api.epoch())return {};if(!previous.can_resubmit)throw Error('原申请已变化，请从报销清单重新打开');this.previous=previous;}values={batchId:draft.batch_id,stationDraft:draft.batch_source==='invoice_station',batchPendingReview:draft.batch_pending_review,batchIssues:(draft.batch_issues||[]).join('；'),title:r.title||'',note:r.note||'',typeIndex:Math.max(0,this.data.types.indexOf(r.type)),items:r.items.map(i=>({...i,description:i.description||'',amount:i.amount||'',invoice_date:i.invoice_date||'',key:oa.uuid(),failed:[]})),cc:r.cc.map(String),draftStatus:'已保存',total:oa.money(r.items.reduce((sum,i)=>sum+(oa.cents(i.amount)||0),0))};}else if(o.id){const r=(await api.request('/reimbursements/versions/'+o.id)).record;if(this.closed || this.epoch!==api.epoch())return {};if(!r.can_resubmit)throw Error('此申请不可修改重提');this.previous=r;values={title:r.title,note:r.note,typeIndex:this.data.types.indexOf(r.type),items:r.items.map(i=>({...i,key:oa.uuid(),failed:[]})),cc:r.cc.map(p=>String(p.id)),total:oa.money(r.total_cents)};}if(this.closed || this.epoch!==api.epoch())return {};if(this.draftRevision)this.savedPayload=JSON.stringify(this.draftPayload({...this.data,...values}));this.ready=true;return {...values,...ccChoices(options,values.cc||[],this.previous)};});},onHide(){this.flushDraft().catch(()=>{});},onUnload(){clearTimeout(this.draftTimer);this.flushDraft().catch(()=>{});this.closed=true;this.cancelInvoiceReview();if(this.clearDraft)this.clearDraft();u.unload.call(this);},
 
  draftPayload(data=this.data){return {title:data.title,note:data.note,type:data.types[data.typeIndex],cc:data.cc.map(Number),items:data.items.map(i=>({description:i.description,amount:i.amount,...metadata(i),invoice_date:i.invoice_date||null,attachments:i.attachments.map(a=>a.id),...(i.evidence_source?{evidence_source:i.evidence_source}:{})})),...(this.previous?{reimbursement_id:this.previous.reimbursement_id,expected_version:this.previous.number}:{})};},
  scheduleDraft(){if(!this.draftRevision || this.pending || this.closed || this.data.draftConflict)return;if(!this.saveRequest && this.savedPayload===JSON.stringify(this.draftPayload()))return;clearTimeout(this.draftTimer);this.setData({draftStatus:'待保存'});this.draftTimer=setTimeout(()=>this.flushDraft().catch(()=>{}),1200);},
@@ -105,7 +131,7 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
       message:file.recognitionError||(file.evidence_status==='reviewed'?'':file.evidence_result?.issues?.map(issue=>'第 '+issue.page+' 页：'+issue.message).join('；'))||''});
     }
     const cardIndex=byId.get(file.id);
-    return {...cards[cardIndex],cardIndex,j,canApply:!!file.recognitionLines?.length,canRecognize:file.mime==='application/pdf'&&!file.evidence_status&&!file.recognizing};
+    return {...cards[cardIndex],cardIndex,j,canApply:!!file.recognitionLines?.length,canRecognize:!file.from_invoice_station&&file.mime==='application/pdf'&&!file.evidence_status&&!file.recognizing};
    });
    for(const [j,file] of (row.failed||[]).entries()){
     const local=localByPath.get(file.path);
@@ -139,7 +165,7 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
   const expenseGroups=grouped.groups.map(group=>{
    const regular=group.rows.map(i=>eligible[i].rowIndex);
    return {...group,color:categoryColors[group.description],rows:regular,
-    open:this.groupExpansion?.[group.description] ?? (attachmentCount<=oa.attachmentFoldLimit)};
+    open:this.groupExpansion?.[group.description] ?? (!this.data.stationDraft && attachmentCount<=oa.attachmentFoldLimit)};
   });
   const editor=this.data.expenseEditor;
   const current=editor && rowViews.find(row=>row.key===editor.key);
@@ -199,6 +225,58 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
   this.setData({previewRowKey:row.key});
  },
  closeOriginals(){this.setData({previewRowKey:null});},
+ async deleteInvoice(e){
+  const id=e.currentTarget.dataset.id;
+  const file=this.data.attachmentCards.find(card=>card.id===id);
+  if(!id||!file||!this.data.batchId||!this.draftRevision||this.removingInvoice)return;
+  const current=()=>this.ready&&!this.closed&&this.epoch===api.epoch();
+  const available=()=>current()&&!this.pending&&!this.data.busy&&!this.data.uploading&&!this.batchEvidence&&!this.data.draftConflict;
+  if(!available())return;
+  this.removingInvoice=true;
+  const before=JSON.stringify(this.draftPayload());
+  let saving=false,rollback=null;
+  const {items,count,deduction,retained}=planInvoiceRemoval(this.data.items,id);
+  const impact=count?'将移除 '+count+' 笔费用，合计扣减 ¥'+oa.money(deduction)+'。':'仅移除此补充凭证，费用金额不变。';
+  const extra=retained?'另有 '+retained+' 份附件保留在待补录区。':'';
+  try{
+   if(!await confirmRemoval('从草稿删除整份发票？','「'+file.name+'」\n'+impact+extra+'原始文件会保留。','删除发票')||!available())return;
+   if(!items.length && !await confirmRemoval('同时删除整份草稿？','删除后草稿将没有费用。确认后将删除整份草稿，取消则保留发票和草稿。','删除草稿'))return;
+   if(!available())return;
+   saving=true;
+   this.setData({busy:true,error:'',previewRowKey:null});
+   await this.flushDraft();
+   if(!current())return;
+   if(before!==JSON.stringify(this.draftPayload())){
+    this.setData({error:'费用已更新，请重新确认要删除的发票。'});
+    return;
+   }
+   if(!items.length){
+    await api.request('/reimbursements/drafts/'+this.draftId,'DELETE',{revision:this.draftRevision});
+    if(!current())return;
+    this.ready=false;this.draftRevision=0;
+    clearTimeout(this.draftTimer);
+    wx.redirectTo({url:'/pages/reimbursements/index?scope=drafts'});
+    return;
+   }
+   rollback={items:this.data.items,total:this.data.total};
+   this.setData({items,total:oa.money(items.reduce((sum,row)=>sum+(oa.cents(row.amount)||0),0))});
+   await this.flushDraft();
+   if(current()){
+    this.localFiles=this.localFiles?.filter(local=>local.uploadedId!==id);
+    wx.showToast({title:'已从草稿删除',icon:'success'});
+   }
+  }catch(error){
+   if(!current())return;
+   if(rollback && error.status>=400 && error.status<500 && this.savedPayload===before){
+    this.saveRequest=null;
+    this.setData({...rollback,draftStatus:'删除未保存'});
+   }
+   this.setData({error:error.message||'删除失败，请重试',draftConflict:error.status===409});
+  }finally{
+   this.removingInvoice=false;
+   if(saving && current())this.setData({busy:false});
+  }
+ },
  filterExpenses(e){this.setData({nonstandardOnly:e.currentTarget.dataset.filter==='nonstandard'});},
  expandGroups(){
   const open=!this.data.allExpanded;
@@ -272,10 +350,14 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
  async recognizeEvidence(file,retry=false){
   if(file.evidencePolling)return;file.evidencePolling=true;const epoch=api.epoch();
   const active=()=>!this.closed && epoch===api.epoch() && !this.pending && this.data.items.some(r=>r.attachments.includes(file));
-  try{let state=await api.request('/reimbursements/uploads/'+file.id+'/evidence','POST',{retry});let polls=0;
-   while(active() && ['queued','processing'].includes(state.status)){if(++polls>600)throw Error('识别仍在处理中，请稍后重试查询');file.evidence_status=state.status;file.evidence_result=state.result;this.refreshAttachments();await new Promise(resolve=>setTimeout(resolve,2500));if(!active())return;state=await api.request('/reimbursements/uploads/'+file.id+'/evidence');}
+  try{
+   const url='/reimbursements/uploads/'+file.id+'/evidence';
+   const reuseStationResult=file.from_invoice_station && !retry;
+   let state=reuseStationResult?await api.request(url):await api.request(url,'POST',{retry});
+   let polls=0;
+   while(active() && ['queued','processing'].includes(state.status)){if(++polls>600)throw Error('识别仍在处理中，请稍后重试查询');file.evidence_status=state.status;file.evidence_result=state.result;this.refreshAttachments();await new Promise(resolve=>setTimeout(resolve,2500));if(!active())return;state=await api.request(url);}
    if(!active())return;file.evidence_status=state.status;file.evidence_result=state.result;file.recognitionError=state.status==='failed'?'识别失败，请重试或手工补录':'';
-   file.evidenceLoaded=true;if(state.status==='reviewed'){this.refreshAttachments();return;}
+   file.evidenceLoaded=true;if(reuseStationResult || state.status==='reviewed'){this.refreshAttachments();return;}
    if(this.data.items.some(r=>r.attachments.includes(file) && !r.evidence_source && (r.amount || r.description))){file.recognitionError='此附件已有手工费用，请核对识别结果后手工补录';this.refreshAttachments();return;}
    for(const candidate of state.result?.items||[]){if(!candidate.amount)continue;if(this.data.items.some(r=>r.evidence_source?.upload_id===file.id && r.evidence_source?.candidate_id===candidate.id))continue;
     if(candidate.number && this.data.items.some(r=>r.description.includes(candidate.number))){file.recognitionError='发现疑似重复凭证，请核对后手工处理';continue;}

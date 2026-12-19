@@ -74,7 +74,7 @@
      <view wx:if="{{item.warning && item.editable}}" class="invoice-warning truncate">{{item.warning}}</view>
      <view wx:if="{{item.draft}}" class="between lifecycle">
       <text class="invoice-warning">已加入待提交草稿</text>
-      <button class="link" catchtap="openLinked" data-id="{{item.id}}">去核对草稿 ›</button>
+      <button class="link" catchtap="openLinked" data-id="{{item.id}}">去确认草稿 ›</button>
      </view>
      <view wx:elif="{{item.archived}}" class="between lifecycle archived">
       <text>已归档 · {{item.archivedAt}}</text>

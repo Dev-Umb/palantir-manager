@@ -44,7 +44,7 @@ Page({data:{approval:false,completed:false,total:0,scope:'mine',status:'',type:'
    }
    if(this.visible && this.sequence===sequence && this.data.scope==='drafts' && batches.some(b=>b.status==='processing'))this.batchTimer=setTimeout(()=>this.refresh(),5000);
    const rows=r.records.data.map(row=>isDrafts?{
-    id:row.id,revision:row.revision,title:row.payload.title||'未命名报销',batchId:row.batch_id,
+    id:row.id,revision:row.revision,title:row.payload.title||'未命名报销',batchId:row.batch_id,stationDraft:row.batch_source==='invoice_station',
     itemCount:row.payload.items.length,manualCount:manualReviewCount(row),unread:row.unread,type:row.payload.type||'未选择类型',
     date:oa.timestamp(row.updated_at),state:'草稿',total:oa.money(row.payload.items.reduce((sum,item)=>sum+(oa.cents(item.amount)||0),0))
    }:oa.display(row));

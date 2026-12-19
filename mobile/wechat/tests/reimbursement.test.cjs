@@ -170,6 +170,24 @@ test('expense attachment picker keeps album and PDF paths alongside chat images'
  sheet=null;p.pending={};p.choose(event);assert.equal(sheet,null);
 });
 
+test('the draft list distinguishes station confirmation from direct upload and keeps exceptions visible',async()=>{
+ const payload={items:[{description:'出差',amount:'16.25',attachments:[{id:'pdf',evidence_status:'completed'}]}]};
+ const rows=[{id:'station',batch_id:'one',batch_source:'invoice_station',payload},
+  {id:'direct',batch_id:'two',batch_source:'upload',payload},
+  {id:'incomplete',batch_id:'three',batch_source:'invoice_station',manual_review_count:1,payload}];
+ const page=load('index',{onClear(){},query:()=>'',request:async url=>url==='/reimbursements/options'
+  ?{capabilities:{submit:true},types:[]}:{records:{last_page:1,data:rows}}});
+ page.data.scope='drafts';await page.refresh();
+ assert.deepEqual(Array.from(page.data.rows,row=>[row.stationDraft,row.manualCount]),[[true,0],[false,0],[true,1]]);
+ const template=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/index.wxml'),'utf8');
+ assert.match(template,/item.stationDraft\?'发票站':'AI批量识别创建'/);
+ assert.match(template,/item.stationDraft\?'确认草稿 ›'/);
+ const home=fs.readFileSync(path.join(__dirname,'../pages/index/index.wxml'),'utf8');
+ assert.match(home,/workspace.has_station_drafts\?'批量报销草稿':'AI 草稿已完成'/);
+ const station=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/station.wxml'),'utf8');
+ assert.match(station,/catchtap="openLinked"[^>]+>去确认草稿/);
+});
+
 test('finished batch cards disappear while drafts, progress and failed files remain visible',async()=>{
  let batches=[
   {id:'done',status:'completed',draft_count:1,failed_names:[]},
@@ -355,6 +373,180 @@ test('a retained unreadable PDF opens on editable expenses with its original att
  assert.equal(p.data.attachmentCards[0].name,'出差发票.pdf');assert.equal(p.data.attachmentCards[0].red,true);
  assert.match(p.data.attachmentCards[0].message,/手工补录/);
  p.closed=true;clearTimeout(p.draftTimer);
+});
+
+async function invoiceReview(t,items,choices=[true]){
+ const calls=[],modals=[],toasts=[],redirects=[];
+ const draft={id:'review',batch_id:'batch',revision:3,payload:{title:'核对',type:'其他',note:'出差',cc:[],items}};
+ const api={epoch:()=>1,onClear:()=>()=>{},request:async(url,method,data)=>{
+  if(url.endsWith('/options'))return {types:['其他'],capabilities:{submit:true},users:[]};
+  if(!method)return {draft};
+  calls.push({url,method,data});
+  return {draft:{revision:data.revision+1},record:{id:42}};
+ }};
+ const page=load('form',api,{
+  showModal(options){modals.push(options);options.success({confirm:choices.shift()});},
+  showToast(options){toasts.push(options.title);},redirectTo(options){redirects.push(options.url);}
+ });
+ page.onLoad({draft:draft.id});await page.loaded;
+ t.after(()=>{page.closed=true;clearTimeout(page.draftTimer);});
+ const remove=id=>page.deleteInvoice({currentTarget:{dataset:{id}}});
+ return {page,api,calls,modals,toasts,redirects,remove};
+}
+
+test('station drafts open on editable totals and submit the station values only on explicit confirmation',async t=>{
+ const original={id:'original',name:'车票.pdf',from_invoice_station:true,evidence_status:'reviewed'};
+ const draft={id:'station',batch_source:'invoice_station',batch_id:'batch',revision:5,payload:{
+  title:'出差',type:'其他',note:'拜访',cc:[],items:[
+   {amount:'65.31',description:'站内手改',category:'交通费',attachments:[original],evidence_source:{upload_id:'original',candidate_id:'1-1'}},
+   {amount:'2.59',description:'邮费',attachments:[{id:'second',name:'快递.jpg',from_invoice_station:true,evidence_status:'completed'}]}
+  ]
+ }};
+ const calls=[];
+ const page=load('form',{epoch:()=>1,onClear:()=>()=>{},request:async(url,method,data)=>{
+  calls.push({url,method,data});
+  if(url.endsWith('/options'))return {types:['其他'],capabilities:{submit:true},users:[]};
+  if(url==='/reimbursements/drafts/station')return {draft};
+  return {record:{id:7}};
+ }},{redirectTo(){}});
+ t.after(()=>{page.closed=true;clearTimeout(page.draftTimer);});
+ page.onLoad({draft:draft.id});await page.loaded;
+ assert.equal(page.data.stationDraft,true);assert.equal(page.data.total,'67.90');
+ assert.equal(page.data.reviewComplete,true);assert.equal(page.data.reviewRows.length,0);
+ assert.ok(page.data.expenseGroups.every(group=>!group.open));
+ page.toggleGroup({currentTarget:{dataset:{category:'交通费'}}});
+ assert.ok(page.data.expenseGroups.find(group=>group.description==='交通费').open);
+ assert.equal(calls.length,2);assert.ok(calls.every(call=>!call.method));
+ await page.submit();
+ assert.equal(calls.length,3);assert.equal(calls[2].url,'/reimbursements');
+ assert.equal(calls[2].data.items[0].description,'站内手改');assert.equal(calls[2].data.items[0].amount,'65.31');
+ assert.equal(calls[2].data.items[0].evidence_source.upload_id,'original');
+ assert.equal(calls[2].data.batch_review_confirmed,true);
+ const wxml=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/form.wxml'),'utf8');
+ assert.match(wxml,/stationDraft\?'确认报销草稿':'?.*核对报销草稿/);
+ assert.match(wxml,/stationDraft\?'确认并提交':'提交申请'/);
+});
+
+test('a pending station file is read only, missing details stay actionable and appended evidence still starts recognition',async t=>{
+ const station={id:'s',name:'旧票.pdf',from_invoice_station:true,evidence_status:'processing'};
+ const added={id:'new',name:'新票.pdf',evidence_status:'queued'};
+ const incomplete={id:'failed',name:'缺失.pdf',from_invoice_station:true,evidence_status:'failed'};
+ const draft={id:'mixed',batch_source:'invoice_station',batch_id:'batch',revision:1,payload:{type:'其他',cc:[],items:[
+  {amount:'10.10',description:'原有费用',attachments:[station]},
+  {amount:'',description:'',attachments:[added]},
+  {amount:'',description:'',attachments:[incomplete]}
+ ]}};
+ const requests=[];
+ const page=load('form',{epoch:()=>1,onClear:()=>()=>{},request:async(url,method)=>{
+  if(url.endsWith('/options'))return {types:['其他'],capabilities:{submit:true},users:[]};
+  if(url.endsWith('/mixed'))return {draft};
+  requests.push([url,method]);
+  return {status:'completed',result:{items:[{id:'1-1',page:1,amount:'12.34',description:'新增费用'}]}};
+ }});
+ t.after(()=>{page.closed=true;clearTimeout(page.draftTimer);});
+ page.onLoad({draft:draft.id});await page.loaded;await Promise.resolve();
+ assert.deepEqual(requests,[['/reimbursements/uploads/s/evidence',undefined],['/reimbursements/uploads/new/evidence','POST']]);
+ assert.equal(page.data.items.length,3);assert.equal(page.data.items[0].amount,'10.10');
+ assert.equal(page.data.items[1].amount,'12.34');assert.equal(page.data.reviewRows.length,1);
+ assert.equal(page.data.reviewRows[0].selected.id,'failed');assert.equal(page.data.reviewComplete,false);
+});
+
+test('batch review removes all rows of the chosen upload, keeps a same-name invoice and submits its edited total',async t=>{
+ const pdf={id:'pdf',name:'出差.pdf',evidence_status:'completed'};
+ const rows=['0.10','0.20'].map((amount,i)=>({amount,description:i?'住宿':'交通',attachments:[pdf],evidence_source:{upload_id:'pdf',candidate_id:(i+1)+'-1'}}));
+ rows.push({amount:'13.80',description:'手改车费',category:'交通费',attachments:[{...pdf,id:'keep'}]});
+ const {page,calls,modals,toasts,remove}=await invoiceReview(t,rows);
+ await remove('pdf');
+ assert.match(modals[0].content,/出差\.pdf.*2 笔费用.*¥0\.30/s);
+ assert.deepEqual(toasts,['已从草稿删除']);
+ assert.equal(calls.length,1);assert.equal(calls[0].method,'PUT');assert.equal(calls[0].data.revision,3);
+ assert.equal(calls[0].data.payload.items.length,1);
+ assert.deepEqual(Array.from(calls[0].data.payload.items[0].attachments),['keep']);
+ assert.equal(page.data.attachmentCards.length,1);assert.equal(page.data.attachmentCards[0].id,'keep');
+ assert.equal(page.data.total,'13.80');assert.equal(page.data.expenseGroups[0].total,'13.80');
+ assert.equal(page.data.groupedCount,1);assert.equal(page.data.items[0].description,'手改车费');
+ await page.submit();
+ assert.equal(calls[1].method,'POST');assert.equal(calls[1].data.draft_revision,4);
+ assert.equal(calls[1].data.items.length,1);assert.equal(calls[1].data.items[0].amount,'13.80');
+});
+
+test('removing an unreadable invoice clears its red card, preserves nonstandard evidence and allows cancellation',async t=>{
+ const {page,remove,calls,modals}=await invoiceReview(t,[
+  {amount:'',description:'',attachments:[{id:'failed',name:'坏票.pdf',evidence_status:'failed'}]},
+  {amount:'6.66',description:'快递',kind:'payment',payment_date:'2026-12-01',attachments:[{id:'ok',name:'支付.jpg'}]}
+ ],[false,true]);
+ await remove('failed');assert.equal(calls.length,0);assert.equal(page.data.reviewRows.length,1);
+ await remove('failed');assert.match(modals[1].content,/1 笔费用.*¥0\.00/);
+ assert.equal(page.data.reviewRows.length,0);assert.equal(page.data.reviewComplete,true);
+ assert.equal(page.data.nonstandardRows[0].payment_date,'2026-12-01');
+ assert.equal(page.data.total,'6.66');assert.equal(page.data.attachmentCards.length,1);
+ const wxml=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/form.wxml'),'utf8');
+ assert.match(wxml,/data-id="{{file.id}}" catchtap="deleteInvoice"/);
+ assert.match(wxml,/is="deleteInvoice" data="{{file:row.selected}}"/);
+ assert.match(wxml,/is="deleteInvoice" data="{{file:row.files\[0\]}}"/);
+ assert.match(wxml,/wx:if="{{batchId}}" is="deleteInvoice" data="{{file}}"/);
+});
+
+test('supporting attachments do not deduct the primary expense and survive deletion of the source',async t=>{
+ const row=()=>({amount:'17.15',description:'住宿',attachments:[{id:'source',name:'票.pdf'},{id:'support',name:'付款.jpg'}],evidence_source:{upload_id:'source',candidate_id:'1-1'}});
+ const supplemental=await invoiceReview(t,[row()]);
+ await supplemental.remove('support');
+ assert.equal(supplemental.page.data.total,'17.15');assert.match(supplemental.modals[0].content,/金额不变/);
+ assert.equal(supplemental.page.data.items[0].evidence_source.upload_id,'source');
+ const primary=await invoiceReview(t,[row()]);
+ await primary.remove('source');
+ assert.equal(primary.page.data.total,'0.00');assert.equal(primary.page.data.reviewRows[0].selected.id,'support');
+ assert.equal(primary.page.data.items[0].evidence_source,undefined);assert.equal(primary.page.data.items[0].amount,'');
+ assert.match(primary.modals[0].content,/1 份附件保留/);
+});
+
+test('last invoice requires separate draft deletion approval and uses the stored revision',async t=>{
+ const {page,calls,modals,redirects,remove}=await invoiceReview(t,[
+  {amount:'9',description:'打车',attachments:[{id:'last',name:'行程.pdf'}]}
+ ],[true,false,true,true]);
+ await remove('last');assert.equal(calls.length,0);assert.equal(page.data.items.length,1);
+ assert.match(modals[1].title,/删除整份草稿/);
+ await remove('last');assert.equal(calls.length,1);assert.equal(calls[0].method,'DELETE');assert.equal(calls[0].data.revision,3);
+ assert.equal(page.draftRevision,0);assert.match(redirects[0],/scope=drafts/);
+});
+
+test('rejected removal restores rows and totals, and stale, manual and busy forms cannot delete',async t=>{
+ const {page,api,remove,modals,toasts}=await invoiceReview(t,['a','b'].map(id=>({amount:'5.01',description:id,attachments:[{id,name:id+'.pdf'}]})));
+ page.data.batchId=null;await remove('a');
+ page.data.batchId='batch';page.data.uploading=true;await remove('a');page.data.uploading=false;
+ await remove('stale');assert.equal(modals.length,0);
+ api.request=async()=>{throw Object.assign(Error('草稿已更新'),{status:409});};
+ await remove('a');assert.equal(page.data.draftConflict,true);assert.equal(page.data.total,'10.02');
+ assert.equal(page.data.attachmentCards.length,2);assert.equal(page.data.items.length,2);assert.equal(toasts.length,0);
+ await remove('a');assert.equal(modals.length,1);
+});
+
+test('interrupted invoice removal retries the same revision without deducting twice',async t=>{
+ const {page,api,remove,toasts}=await invoiceReview(t,['a','b'].map(id=>({amount:'31.05',description:id,attachments:[{id,name:id+'.pdf'}]})));
+ const requests=[];
+ api.request=async(url,method,data)=>{
+  requests.push(data);
+  if(requests.length===1)throw Error('网络中断');
+  return {draft:{revision:4}};
+ };
+ await remove('a');
+ assert.match(page.data.draftStatus,/保存失败/);assert.equal(toasts.length,0);assert.equal(page.draftRevision,3);
+ await page.flushDraft();
+ assert.equal(requests.length,2);assert.equal(requests[0],requests[1]);
+ assert.equal(page.draftRevision,4);assert.equal(page.data.total,'31.05');assert.equal(page.data.draftStatus,'已保存');
+ assert.deepEqual(Array.from(requests[1].payload.items[0].attachments),['b']);
+});
+
+test('a change while confirming invalidates the original deduction and a new session never persists it',async t=>{
+ const {page,api,remove,calls,modals}=await invoiceReview(t,['a','b'].map(id=>({amount:'4.50',description:id,attachments:[{id,name:id+'.pdf'}]})),[true,true]);
+ const first=remove('a');
+ page.itemInput({currentTarget:{dataset:{i:0,key:'amount'}},detail:{value:'8.01'}});
+ await first;
+ assert.match(page.data.error,/重新确认/);assert.equal(page.data.total,'12.51');assert.equal(page.data.items.length,2);
+ assert.ok(calls.every(call=>call.data.payload.items.length===2));
+ const count=calls.length;
+ const second=remove('a');api.epoch=()=>2;await second;
+ assert.equal(modals.length,2);assert.equal(calls.length,count);assert.equal(page.data.items.length,2);
 });
 
 test('bulk review keeps originals on their own expense, folds after three, and retains expansion across edits',async()=>{
