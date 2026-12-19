@@ -10,9 +10,9 @@ class ReimbursementBatch extends Model
 {
     use HasFactory, HasUuids;
 
-    protected $fillable = ['id', 'user_id', 'status'];
+    protected $fillable = ['id', 'user_id', 'status', 'source'];
 
-    protected $attributes = ['status' => 'uploading'];
+    protected $attributes = ['status' => 'uploading', 'source' => 'upload'];
 
     protected function casts(): array
     {

@@ -18,7 +18,7 @@ use Illuminate\Validation\ValidationException;
 
 class ReimbursementDraftService
 {
-    public function __construct(private ReimbursementBatchService $batches) {}
+    public function __construct(private ReimbursementBatchService $batches, private InvoiceStationDrafts $station) {}
 
     public function authorize(User $actor, ReimbursementDraft $draft): void
     {
@@ -88,9 +88,13 @@ class ReimbursementDraftService
                     throw ValidationException::withMessages(['payload.items' => '附件不属于此草稿或已用于其他申请。']);
                 }
             }
+            $this->station->validateAssignment($ids, $id, $data['payload']['reimbursement_id'] ?? null);
             app(ReimbursementEvidenceSources::class)->validate($data['payload']['items']);
             $draft ??= new ReimbursementDraft(['id' => $id, 'user_id' => $actor->id]);
             $draft->fill(['payload' => $data['payload'], 'revision' => $draft->revision + 1])->save();
+            if ($draft->batch_id) {
+                $this->station->releaseRemoved($draft, $ids);
+            }
             ReimbursementUpload::whereIn('id', $ids)->whereNull('draft_id')->update(['draft_id' => $id]);
 
             return $draft;
@@ -107,6 +111,7 @@ class ReimbursementDraftService
             abort_unless($draft->revision === $revision, 409, '草稿已更新，请刷新后再删除。');
             $draft->delete();
             if ($draft->batch_id !== null) {
+                $this->station->releaseRemoved($draft);
                 $this->batches->syncStatus(ReimbursementBatch::findOrFail($draft->batch_id));
             }
         });

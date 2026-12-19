@@ -15,6 +15,7 @@ return [
     'vision_fallback_model' => env('REIMBURSEMENT_EVIDENCE_VISION_FALLBACK_MODEL', env('AIMON_MODEL', 'gpt-6-astra')),
     'stale_minutes' => max(5, (int) env('REIMBURSEMENT_EVIDENCE_STALE_MINUTES', 8)),
     'max_ai_bytes' => min(104857600, (int) env('REIMBURSEMENT_EVIDENCE_MAX_AI_BYTES', 104857600)),
+    'invoice_station_enabled' => env('REIMBURSEMENT_INVOICE_STATION_ENABLED', env('REIMBURSEMENT_BATCH_ENABLED', false)),
     'batch_enabled' => env('REIMBURSEMENT_BATCH_ENABLED', false),
     'batch_memory_path' => env('REIMBURSEMENT_BATCH_MEMORY_PATH', '/run/palantir-invoices'),
     'wechat_template' => env('REIMBURSEMENT_WECHAT_TEMPLATE', ''),

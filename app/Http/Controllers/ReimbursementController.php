@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Actions\InvoiceStationService;
 use App\Actions\ReimbursementDraftService;
 use App\Actions\ReimbursementService;
 use App\Http\Requests\SaveReimbursementDraftRequest;
@@ -36,7 +37,7 @@ use ZipArchive;
 
 class ReimbursementController extends Controller
 {
-    public function __construct(private ReimbursementService $service, private BusinessFileStorage $files) {}
+    public function __construct(private ReimbursementService $service, private BusinessFileStorage $files, private InvoiceStationService $station) {}
 
     private function page(Request $request, string $component, array $data): JsonResponse|Response
     {
@@ -167,7 +168,7 @@ class ReimbursementController extends Controller
 
         $aiCount = $ai->count();
 
-        return response()->json(['drafts' => $drafts->count(), 'ai_drafts' => $aiCount, 'unread_drafts' => (clone $ai)->whereNull('viewed_at')->count(),
+        return response()->json([...$this->station->workspace($user), 'drafts' => $drafts->count(), 'ai_drafts' => $aiCount, 'unread_drafts' => (clone $ai)->whereNull('viewed_at')->count(),
             'pending' => (clone $pending)->count(), 'pending_cents' => (int) $pending->sum('total_cents'),
             'latest_title' => (clone $drafts)->latest('updated_at')->first(['payload'])?->payload['title'] ?? null,
             'single_ai_id' => $aiCount === 1 ? (clone $ai)->value('id') : null,
@@ -178,6 +179,7 @@ class ReimbursementController extends Controller
     public function options(Request $request): JsonResponse
     {
         return response()->json([
+            ...$this->station->workspace($request->user()),
             'finance_cc' => $request->user()->canDo('reimbursements.submit') ? $this->service->financeCc() : [],
             'users' => User::whereDoesntHave('roles', fn ($q) => $q->where('name', 'timebook_operator'))->orderBy('name')->get(['id', 'name']),
             'types' => config('reimbursements.types'),

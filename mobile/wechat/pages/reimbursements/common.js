@@ -85,8 +85,78 @@ async function workspace(){
  if(!canViewReimbursements())return null;
  try{const summary=await api.request('/reimbursements/workspace');const latest=summary.latest_approval;
   const latestApproval=latest?'最新：'+[latest.owner,latest.title,'¥'+money(latest.total_cents)].filter(Boolean).join(' '):'';
-  return {...summary,latestApproval,approvalAmount:money(summary.approval_cents),pendingAmount:money(summary.pending_cents)};}
+  return {...summary,stationAmount:money(summary.station_available_cents||0),latestApproval,approvalAmount:money(summary.approval_cents),pendingAmount:money(summary.pending_cents)};}
  catch{return null;}
 }
 function isAdmin(){const roles=api.user()?.roles||[];return roles.some(r=>r.name==='admin')&&!roles.some(r=>r.name==='timebook_operator');}
-module.exports={workspace,canViewReimbursements,categoryLabels,expenseCategory,attachmentFoldLimit,shortDescription,expenseSummary,isAdmin,validInvoiceDate,invoiceDescription,timestamp,cents,money,uuid,display,download,states};
+function directUpload(wx,api,setTimeout){
+ return {
+ read(path){return new Promise((resolve,reject)=>wx.getFileSystemManager().readFile({filePath:path,success:r=>resolve(r.data),fail:()=>reject(Error('本地文件已失效，请重新选择'))}));},
+ async batchRequest(path,method,data,file){for(let attempt=0;attempt<3;attempt++){if(!this.active())throw Error('上传已暂停');try{return await api.request(path,method,data);}catch(e){if(e.status!==429||attempt===2)throw e;if(file){file.state='请求较多，稍后自动继续';this.setData({local:this.data.local});}await new Promise(resolve=>setTimeout(resolve,61000));}}},
+ keepAwake(enabled){
+  this.wantsAwake=enabled;
+  if(!enabled && !this.closed)this.setData({screenAwake:false});
+  if(wx.setKeepScreenOn)wx.setKeepScreenOn({keepScreenOn:enabled,success:()=>{
+   if(enabled && this.wantsAwake && this.active())this.setData({screenAwake:true});
+  }});
+ },
+ async put(file,signed){
+  if(!/^https:\/\/[a-z0-9.-]+\.volces\.com\//i.test(signed.url))throw Error('上传地址无效');
+  const headers={};
+  for(const key of Object.keys(signed.headers||{})){
+   if(!/^(cookie|x-csrf-token)$/i.test(key.trim()))headers[key]=signed.headers[key];
+  }
+  const bytes=await this.read(file.path);
+  for(let attempt=0;attempt<3;attempt++){
+   if(!this.active())throw Error('上传已暂停');
+   try{
+    await new Promise((resolve,reject)=>{
+     let task;task=wx.request({url:signed.url,method:'PUT',data:bytes,header:headers,timeout:120000,
+      success:response=>response.statusCode>=200&&response.statusCode<300?resolve():reject(Error('上传失败，请重试')),
+      fail:error=>reject(Error(/domain list/i.test(error.errMsg||'')?'当前微信未放行上传域名，请完全退出小程序后重试；仍失败请联系管理员':'上传中断，请重试')),
+      complete:()=>this.requests.delete(task)});
+     this.requests.add(task);
+    });return;
+   }catch(error){if(attempt===2||error.message.includes('域名'))throw error;await new Promise(resolve=>setTimeout(resolve,attempt===0?1000:3000));}
+  }
+ },
+ async uploadGroup(group,path,confirmPath){
+  const payload=group.map(({id,name,size,mime})=>({id,name,size,mime}));
+  const response=await this.batchRequest(confirmPath?path:path+'/files/bulk','POST',{files:payload});
+  if(!this.active())return;
+  const signed=new Map(response.files.map(row=>[row.file_id,row]));
+  const small=group.filter(f=>f.size<=10*1024*1024),large=group.filter(f=>f.size>10*1024*1024);
+  const send=async file=>{
+   try{
+    const ticket=signed.get(file.id);if(!ticket)throw Error('未取得上传地址，请重试');
+    file.reserved=true;file.error='';
+    if(ticket.confirmed){file.done=true;file.state='已上传';return;}
+    if(!file.sent){file.state='正在上传';this.progress(file);await this.put(file,ticket);file.sent=true;}
+    file.state='校验中';
+   }catch(error){file.error=error.message;file.state='上传失败';}
+   finally{this.progress(file);}
+  };
+  const drain=async largeAllowed=>{
+   while(this.active()){
+    const file=(largeAllowed&&large.shift())||small.shift();if(!file)break;
+    await send(file);
+   }
+  };
+  await Promise.all(Array.from({length:5},(_,i)=>drain(i<2)));
+  const pending=group.filter(f=>f.sent&&!f.done&&!f.error);
+  for(let i=0;i<pending.length&&this.active();){
+   let count=1;while(count<10 && i+count<pending.length && pending[i].size<=10*1024*1024 && pending[i+count].size<=10*1024*1024)count++;
+   const chunk=pending.slice(i,i+count);i+=count;
+   const result=await this.batchRequest(confirmPath||path+'/files/bulk-confirm','POST',{files:chunk.map(f=>f.id)});
+   if(!this.active())return;
+   const entries=new Map(result.files.map(row=>[row.file_id,row]));
+   for(const file of chunk){
+    const row=entries.get(file.id);file.done=!!row?.confirmed;
+    file.state=file.done?'已上传':'待重试';file.error=file.done?'':(row?.message||'确认失败，请重试');
+    if(!file.done)file.sent=false;this.progress(file);
+   }
+  }
+ },
+ };
+}
+module.exports={directUpload,workspace,canViewReimbursements,categoryLabels,expenseCategory,attachmentFoldLimit,shortDescription,expenseSummary,isAdmin,validInvoiceDate,invoiceDescription,timestamp,cents,money,uuid,display,download,states};

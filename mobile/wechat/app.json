@@ -15,6 +15,7 @@
     "pages/reimbursements/detail",
     "pages/reimbursements/notices",
     "pages/reimbursements/batch",
+    "pages/reimbursements/station",
     "pages/web-login/web-login",
     "pages/customer-create/customer-create",
     "pages/contract-upload/contract-upload"
