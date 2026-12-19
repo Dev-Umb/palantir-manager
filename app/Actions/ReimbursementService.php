@@ -26,7 +26,7 @@ use Illuminate\Validation\ValidationException;
 
 class ReimbursementService
 {
-    public function __construct(private ReimbursementBatchService $batches, private ReimbursementDraftService $drafts) {}
+    public function __construct(private ReimbursementBatchService $batches, private ReimbursementDraftService $drafts, private InvoiceStationDrafts $station) {}
 
     public function visible(User $user): Builder
     {
@@ -200,6 +200,7 @@ class ReimbursementService
                 }
                 $items[] = [...Arr::only($item, ['category', 'voucher_label', 'kind', 'payment_date']), 'invoice_date' => $item['invoice_date'] ?? null, 'description' => $item['description'] ?? '', 'amount' => $amount === null ? null : number_format($cents / 100, 2, '.', ''), 'cents' => $amount === null ? null : $cents, 'attachments' => $files, ...isset($item['evidence_source']) ? ['evidence_source' => $item['evidence_source']] : []];
             }
+            $this->station->validateAssignment($allIds, $draft?->id, $request?->id);
             $totalCents = array_sum(array_column($items, 'cents'));
             if ($manual && $totalCents < 1) {
                 throw ValidationException::withMessages(['items' => '请填写有效的报销金额。']);
@@ -221,7 +222,8 @@ class ReimbursementService
                 'decisions' => [], 'node_index' => 0, 'status' => 'pending',
                 'wechat_subscribed' => $bindingVersion !== null && ($data['wechat_subscribed'] ?? false), 'wechat_binding_version' => $submissionBinding,
             ]);
-            ReimbursementUpload::whereIn('id', $allIds)->update(['reimbursement_id' => $request->id]);
+            ReimbursementUpload::whereIn('id', $allIds)->whereNull('reimbursement_id')->update(['reimbursement_id' => $request->id]);
+            $this->station->submitted($version, $draft, $allIds);
             $draft?->update(['version_id' => $version->id]);
             $withdrawalDraft?->update(['version_id' => $version->id]);
             if ($draft?->batch_id !== null) {
@@ -306,6 +308,9 @@ class ReimbursementService
                 }
             }
             $version->save();
+            if ($version->status === 'approved') {
+                $this->station->archive($version);
+            }
             $event = $version->status === 'pending' ? 'progress:'.count($decisions) : $version->status;
             $message = match ($version->status) {
                 'approved' => '报销审批通过',

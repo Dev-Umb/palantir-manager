@@ -1,0 +1,166 @@
+<navigation-bar title="{{pickMode?'从发票站选票':'发票站'}}" back="{{true}}" color="#182331" background="#ffffff"/>
+<scroll-view scroll-y type="list" class="scrollarea" bindscrolltolower="more">
+ <view class="station">
+  <view wx:if="{{pickMode}}" class="pick-prompt between">
+   <text>请勾选本次需要批量报销的发票</text>
+   <button class="link supplement" bindtap="choose" disabled="{{busy}}">+ 补传新票</button>
+  </view>
+  <view wx:else class="hero panel">
+   <view class="between hero-top">
+    <view class="flex-copy">
+     <view class="muted-copy">待报销发票汇总 · TOS 安全归档</view>
+     <view class="inline amount-row"><text class="hero-amount">¥{{totalAmount}}</text><text class="muted-copy">共 {{summary.available_count||0}} 份</text></view>
+    </view>
+    <button class="cta upload" bindtap="choose" disabled="{{busy}}">＋ 上传发票</button>
+   </view>
+   <view wx:if="{{summary.processing_count}}" class="inline recognizing"><view class="spinner"/>{{summary.processing_count}} 份发票正在后台 AI 识别归类，可先离开页面</view>
+   <view wx:else class="guide">随下载随传，自动识别分类/日期/金额，点击任意发票可预览原件</view>
+  </view>
+  <view wx:if="{{busy || failedCount || uploadError}}" class="panel upload-progress">
+   <block wx:if="{{busy}}">
+    <view class="between"><text>正在上传 {{completed}} / {{uploadCount}} 份</text><text>{{screenAwake?'屏幕已保持常亮':'请保持前台'}}</text></view>
+    <view class="progress-rail"><view style="width:{{percent}}%"/></view>
+   </block>
+   <view wx:if="{{uploadError}}" class="danger">{{uploadError}}</view>
+   <button wx:if="{{failedCount}}" class="link" bindtap="upload">重试未完成的 {{failedCount}} 份 ›</button>
+  </view>
+  <view class="panel inline station-tabs">
+   <button wx:for="{{tabs}}" wx:key="key" class="station-tab {{tab===item.key?'selected':''}}" data-key="{{item.key}}" bindtap="setTab">{{item.name}} <text>({{item.count}})</text></button>
+  </view>
+  <view>
+   <view class="between">
+    <view class="inline">
+     <picker range="{{monthLabels}}" value="{{monthIndex}}" bindchange="setMonth"><view class="month-picker inline">{{monthLabels[monthIndex]}}<view class="down-arrow"/></view></picker>
+     <text class="muted-copy">筛选出 {{total}} 份</text>
+    </view>
+    <button wx:if="{{tab==='available' && selectableCount}}" class="link select-all" bindtap="toggleSelectAll">{{allSelected?'取消全选':'全选当前 ('+selectableCount+')'}}</button>
+   </view>
+   <scroll-view scroll-x type="list" class="category-scroll" show-scrollbar="{{false}}">
+    <view class="inline chips">
+     <button wx:for="{{chips}}" wx:key="*this" class="chip {{category===item?'selected':''}}" data-name="{{item}}" bindtap="setCategory">{{item}}</button>
+    </view>
+   </scroll-view>
+  </view>
+  <view wx:if="{{error}}" class="between problem"><text class="flex-copy">{{error}}</text><button class="link" bindtap="refresh">刷新</button></view>
+  <view wx:for="{{groups}}" wx:for-item="group" wx:key="month" class="invoice-group">
+   <view class="between month-header"><text>{{group.label}} · {{group.count}} 份</text><text class="muted-copy">小计 ¥{{group.amount}}</text></view>
+   <view wx:for="{{group.rows}}" wx:key="id" class="panel invoice-card {{item.checked?'checked':''}}">
+    <view wx:if="{{tab==='available'}}" class="check-area {{item.editable?'':'disabled'}}" role="checkbox" aria-checked="{{item.checked}}" aria-label="选择{{item.name}}" catchtap="toggleSelect" data-id="{{item.id}}">
+     <view class="circle"><view wx:if="{{item.checked}}" class="tick"/></view>
+    </view>
+    <view class="flex-copy" bindtap="previewItem" data-id="{{item.id}}" role="button" hover-class="tap-active" hover-stay-time="120" aria-label="预览{{item.name}}">
+     <view class="between">
+      <view class="badges inline flex-copy">
+       <view wx:if="{{!item.processing}}" class="badge category-badge"><view class="category-dot" style="background:{{item.color}}"/>{{item.category}}</view>
+       <text class="badge">{{item.voucher}}</text>
+       <text wx:if="{{item.count>1}}" class="badge blue">含 {{item.count}} 笔</text>
+       <text wx:if="{{item.edited}}" class="badge edited">已编辑</text>
+       <view wx:if="{{item.label}}" class="badge {{item.tone}}"><view wx:if="{{item.processing}}" class="spinner"/>{{item.label}}</view>
+      </view>
+      <text class="price {{item.missing?'unknown':''}}">{{item.price}}</text>
+     </view>
+     <view class="invoice-summary truncate">{{item.summary||item.name}}</view>
+     <view class="between file-meta">
+      <text class="truncate flex-copy">{{item.date}} · {{item.name}}</text>
+      <view class="inline card-links">
+       <button wx:if="{{item.editable}}" class="link edit-link" catchtap="openEdit" data-id="{{item.id}}">编辑</button>
+       <text>预览 ›</text>
+       <button wx:if="{{item.editable}}" class="link more-link" catchtap="openActions" data-id="{{item.id}}" aria-label="更多操作，重识别或删除">•••</button>
+      </view>
+     </view>
+     <view wx:if="{{item.warning && item.editable}}" class="invoice-warning truncate">{{item.warning}}</view>
+     <view wx:if="{{item.draft}}" class="between lifecycle">
+      <text class="invoice-warning">已加入待提交草稿</text>
+      <button class="link" catchtap="openLinked" data-id="{{item.id}}">去核对草稿 ›</button>
+     </view>
+     <view wx:elif="{{item.archived}}" class="between lifecycle archived">
+      <text>已归档 · {{item.archivedAt}}</text>
+      <button class="link" catchtap="openLinked" data-id="{{item.id}}">关联报销单 {{item.code}} ›</button>
+     </view>
+     <view wx:elif="{{item.submitted}}" class="lifecycle">
+      <button class="link" catchtap="openLinked" data-id="{{item.id}}">{{item.returned?'查看报销单 · 去重提':'查看报销单'}} ›</button>
+     </view>
+    </view>
+   </view>
+  </view>
+  <view wx:if="{{loading && !groups.length}}" class="empty-panel">正在读取发票…</view>
+  <view wx:elif="{{!error && !groups.length}}" class="panel empty-panel">
+   <view>暂无符合条件的发票</view><view class="guide">{{tab==='available'?'点击上方上传按钮随时存入发票站':'归档后的发票将在此处留痕可查'}}</view>
+  </view>
+  <button wx:elif="{{hasMore}}" class="link load-more" bindtap="more">{{loading?'加载中…':'加载更多'}}</button>
+ </view>
+</scroll-view>
+
+<view wx:if="{{selectedCount && tab==='available'}}" class="between selection-bar">
+ <view><view class="selection-count">已选 <text>{{selectedCount}}</text> 份{{hasAttention?'（含待核对）':''}}</view><view class="selection-money">¥{{selectedAmount}}</view></view>
+ <button class="cta" bindtap="createDraft" disabled="{{creating || busy}}" loading="{{creating}}">批量报销 ({{selectedCount}})</button>
+</view>
+
+<view wx:if="{{actions}}" class="sheet-mask" bindtap="closeActions">
+ <view class="expense-sheet secondary-actions" catchtap="noop">
+  <view class="truncate muted-copy">{{actions.name}}</view>
+  <button data-id="{{actions.id}}" catchtap="retryRecognition">重识别</button>
+  <button class="danger" data-id="{{actions.id}}" catchtap="deleteItem">删除</button>
+  <button class="link" catchtap="closeActions">取消</button>
+ </view>
+</view>
+
+<view wx:if="{{editor}}" class="sheet-mask" bindtap="closeEdit">
+ <view class="expense-sheet" catchtap="noop">
+  <view class="between editor-head">
+   <view class="flex-copy">
+    <view class="sheet-title">编辑发票信息{{editor.multi?'（含 '+editor.lines.length+' 笔明细）':''}}</view>
+    <view class="sheet-file truncate">{{editor.name}}</view>
+   </view>
+   <button class="link look" data-id="{{editor.id}}" catchtap="previewItem">看原件</button>
+  </view>
+  <scroll-view scroll-y type="list" class="editor-scroll" style="height:{{editor.multi?(editor.lines.length===2 && !editor.expanded && !editor.warning?'820rpx':'90vh'):editor.warning?'700rpx':'588rpx'}}">
+   <view class="edit-content">
+    <view wx:if="{{editor.warning}}" class="sheet-warning">{{editor.warning}}</view>
+    <view wx:if="{{editor.multi}}" class="multi-guide">多票 PDF 支持逐笔修正分类、金额、日期与摘要，保存后自动重算本文件合计金额。</view>
+    <view wx:for="{{editor.lines}}" wx:key="id" class="edit-line {{editor.multi?'multi-line':''}}">
+     <view wx:if="{{editor.multi}}" class="between detail-head">
+      <text>第 {{index+1}} 笔费用</text>
+      <view class="inline">
+       <button class="link detail-toggle" data-index="{{index}}" catchtap="toggleVoucher">{{item.expanded?'收起':'凭证与票号'}} {{item.expanded?'⌃':'⌄'}}</button>
+       <text class="sheet-file">区域 {{item.id}}</text>
+      </view>
+     </view>
+     <view class="edit-pair">
+      <view class="flex-copy"><view class="field-label">归类大类 *</view>
+       <picker range="{{categories}}" value="{{item.categoryIndex}}" data-field="category" data-index="{{index}}" bindchange="editField"><view class="editor-field between">{{item.category}}<view class="down-arrow"/></view></picker>
+      </view>
+      <view class="flex-copy"><view class="field-label">金额（元）*</view>
+       <input class="editor-field" type="digit" maxlength="10" value="{{item.amount}}" placeholder="如 156.00" data-field="amount" data-index="{{index}}" bindinput="editField"/>
+      </view>
+     </view>
+     <view class="edit-pair">
+      <view class="flex-copy"><view class="field-label">开票 / 支付日期</view>
+       <view class="editor-field between">
+        <picker class="flex-copy" mode="date" value="{{item.occurred_on}}" data-field="occurred_on" data-index="{{index}}" bindchange="editField">{{item.occurred_on||'选择日期'}}</picker>
+        <button wx:if="{{item.occurred_on}}" class="link clear-date" data-field="occurred_on" data-index="{{index}}" catchtap="clearDate">清除</button>
+       </view>
+      </view>
+      <view class="flex-copy"><view class="field-label">{{editor.multi?'费用说明 *':'凭证类型'}}</view>
+       <input wx:if="{{editor.multi}}" class="editor-field" maxlength="200" value="{{item.summary}}" data-field="summary" data-index="{{index}}" bindinput="editField"/>
+       <picker wx:else range="{{voucherChoices}}" value="{{item.voucherIndex}}" data-field="voucher_label" data-index="{{index}}" bindchange="editField"><view class="editor-field between">{{item.voucher_label||'未指定'}}<view class="down-arrow"/></view></picker>
+      </view>
+     </view>
+     <block wx:if="{{!editor.multi}}">
+      <view><view class="field-label">费用说明 / 摘要 *</view><input class="editor-field" maxlength="200" value="{{item.summary}}" placeholder="填写实际费用用途" data-field="summary" data-index="{{index}}" bindinput="editField"/></view>
+      <view><view class="field-label">发票 / 凭证号码（选填，用于查重）</view><input class="editor-field" maxlength="100" value="{{item.invoice_number}}" placeholder="可留空" data-field="invoice_number" data-index="{{index}}" bindinput="editField"/></view>
+     </block>
+     <view wx:elif="{{item.expanded}}" class="edit-pair">
+      <view class="flex-copy"><view class="field-label">凭证类型</view><picker range="{{voucherChoices}}" value="{{item.voucherIndex}}" data-field="voucher_label" data-index="{{index}}" bindchange="editField"><view class="editor-field between">{{item.voucher_label||'未指定'}}<view class="down-arrow"/></view></picker></view>
+      <view class="flex-copy"><view class="field-label">发票 / 凭证号码</view><input class="editor-field" maxlength="100" value="{{item.invoice_number}}" placeholder="可留空" data-field="invoice_number" data-index="{{index}}" bindinput="editField"/></view>
+     </view>
+    </view>
+   </view>
+  </scroll-view>
+  <view wx:if="{{editError}}" class="problem edit-error">{{editError}}</view>
+  <view class="editor-actions">
+   <button class="cancel" catchtap="closeEdit" disabled="{{saving}}">取消</button>
+   <button class="cta" catchtap="saveEdit" disabled="{{saving}}" loading="{{saving}}">保存修改{{editor.multi?' · ¥'+editor.amount:''}}</button>
+  </view>
+ </view>
+</view>

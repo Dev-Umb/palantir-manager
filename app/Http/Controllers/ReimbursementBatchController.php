@@ -33,7 +33,7 @@ class ReimbursementBatchController extends Controller
     {
         $this->access($request);
 
-        return response()->json(['records' => ReimbursementBatch::where('user_id', $request->user()->id)->latest()->paginate(20)->through(fn ($b) => $this->service->present($b, false))]);
+        return response()->json(['records' => ReimbursementBatch::where('user_id', $request->user()->id)->where('source', 'upload')->latest()->paginate(20)->through(fn ($b) => $this->service->present($b, false))]);
     }
 
     public function store(Request $request): JsonResponse

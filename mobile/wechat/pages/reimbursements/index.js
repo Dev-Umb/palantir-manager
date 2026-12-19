@@ -8,7 +8,7 @@ function manualReviewCount(draft){
  return Math.max(draft.manual_review_count||0,incomplete.length);
 }
 Page({data:{approval:false,completed:false,total:0,scope:'mine',status:'',type:'',rows:[],page:1,last:1,loading:false,deleting:'',error:'',canSubmit:false,batchEnabled:false,batches:[],batchPage:1,batchLast:1,statusLabels:['全部状态','审批中','审批通过','已驳回','已撤回'],types:['全部类型','差旅交通','客户招待','办公采购','其他'],statusIndex:0,typeIndex:0},
- onLoad(q={}){this.setData({approval:q.approval==='1'});if(q.status==='pending')this.setData({status:'pending',statusIndex:1});if(!this.data.approval && q.scope==='drafts')this.setData({scope:'drafts'});u.attach(this,{rows:[],total:0,canSubmit:false});},onUnload(){clearTimeout(this.batchTimer);this.visible=false;u.unload.call(this);},onHide(){this.visible=false;clearTimeout(this.batchTimer);},onShow(){this.visible=true;if(u.requireLogin(this.data.approval?'approval':this.data.scope==='drafts'?'drafts':'result'))this.refresh();},
+ onLoad(q={}){this.setData({approval:q.approval==='1'});if(q.status==='pending')this.setData({status:'pending',statusIndex:1});if(!this.data.approval && q.scope==='drafts')this.setData({scope:'drafts'});u.attach(this,{rows:[],total:0,canSubmit:false,stationEnabled:false,stationCount:0,stationAmount:""});},onUnload(){clearTimeout(this.batchTimer);this.visible=false;u.unload.call(this);},onHide(){this.visible=false;clearTimeout(this.batchTimer);},onShow(){this.visible=true;if(u.requireLogin(this.data.approval?'approval':this.data.scope==='drafts'?'drafts':'result'))this.refresh();},
  refresh(){
   clearTimeout(this.batchTimer);
   if(this.data.approval)this.setData({rows:[],total:0,last:1});
@@ -48,7 +48,7 @@ Page({data:{approval:false,completed:false,total:0,scope:'mine',status:'',type:'
     itemCount:row.payload.items.length,manualCount:manualReviewCount(row),unread:row.unread,type:row.payload.type||'未选择类型',
     date:oa.timestamp(row.updated_at),state:'草稿',total:oa.money(row.payload.items.reduce((sum,item)=>sum+(oa.cents(item.amount)||0),0))
    }:oa.display(row));
-   return {unreadDrafts:r.unread_drafts,batchLast,batchEnabled:o.batch_enabled,batches,types:['全部类型',...o.types],
+   return {stationEnabled:o.invoice_station_enabled===true,stationCount:o.station_available||0,stationAmount:oa.money(o.station_available_cents||0),unreadDrafts:r.unread_drafts,batchLast,batchEnabled:o.batch_enabled,batches,types:['全部类型',...o.types],
     typeLabels:['全部类型',...o.types.map(t=>t==='差旅交通'?'差旅交通费':t)],rows,last:r.records.last_page,canSubmit:o.capabilities.submit};
   });
  },
@@ -74,5 +74,6 @@ Page({data:{approval:false,completed:false,total:0,scope:'mine',status:'',type:'
   }catch(error){if(epoch===api.epoch()&&this.visible)this.setData({error:error.message||'删除失败，请重试'});}
   finally{this.setData({deleting:''});}
  },
+ station(){if(this.data.stationEnabled && this.data.canSubmit)u.navigate('/pages/reimbursements/station');},
  open(e){u.navigate((this.data.scope==='drafts'?'/pages/reimbursements/form?draft=':'/pages/reimbursements/detail?id=')+e.currentTarget.dataset.id+(this.data.approval?'&approval=1':'')+(this.data.completed?'&completed=1':''));},batch(e){u.navigate('/pages/reimbursements/batch'+(e.currentTarget.dataset.id?'?id='+e.currentTarget.dataset.id:''));},create(){u.navigate('/pages/reimbursements/form');},notices(){u.navigate('/pages/reimbursements/notices');}
 });

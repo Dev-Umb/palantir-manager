@@ -7,6 +7,7 @@ Page({
  onLoad(){u.attach(this,{unpaid:'—',occurred:'—',paid:'—',projectCount:'—',coverage:'',projects:[],notices:[],count:0,workspace:null,canViewReimbursements:false,canCreate:false,canReimburse:false,canApprove:false,excelQuotationEnabled:false,canProcurement:false});},
  onUnload:u.unload,onShow(){if(u.requireLogin())this.refresh();},
  refresh(){wechat.prepare();this.setData({excelQuotationEnabled:false,canApprove:false});return u.run(this,async()=>{if(!api.user())return {};await api.session();const [p,workspace]=await Promise.all([api.dashboard(),oa.workspace()]);return {workspace,canViewReimbursements:oa.canViewReimbursements(),canApprove:oa.isAdmin(),...b.home(p),excelQuotationEnabled:api.excelQuotationEnabled?.()===true,canProcurement:(p.nav||[]).some(n=>n.key==='hub'&&n.visible===true),canCreate:(api.user().permissions||[]).includes('object.project.create'),canReimburse:(api.user().permissions||[]).includes('reimbursements.submit')};});},
+ station(){if(this.data.canReimburse && this.data.workspace?.invoice_station_enabled)u.navigate('/pages/reimbursements/station');},
  batchReimbursement(){if((api.user()?.permissions||[]).includes('reimbursements.submit'))u.navigate('/pages/reimbursements/batch');},
  approvals(){if(oa.isAdmin())u.navigate('/pages/reimbursements/index?approval=1');},
  reimbursements(){u.navigate('/pages/reimbursements/index');},

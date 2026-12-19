@@ -12,8 +12,8 @@ use App\Models\ReimbursementDraft;
 use App\Models\ReimbursementUpload;
 use App\Models\StoredAttachment;
 use App\Models\User;
+use App\Support\ReimbursementDraftItems;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -180,18 +180,9 @@ class ReimbursementBatchService
                 $type = $types->count() === 1 ? $types->first() : '其他';
                 $draft ??= new ReimbursementDraft(['id' => (string) Str::uuid(), 'batch_id' => $batch->id, 'user_id' => $batch->user_id]);
                 $payload = $draft->payload ?? ['title' => $type.'批量报销 '.$batch->created_at->format('m-d'), 'type' => $type, 'note' => '', 'cc' => [], 'items' => []];
-                $categoryOrder = array_flip(config('reimbursements.categories'));
-                $newItems = $pending->flatMap(function ($file) {
-                    if (! array_key_exists('sources', $file->result)) {
-                        return [['description' => $file->result['description'] ?? '', 'amount' => $file->result['amount'] ?? '', 'invoice_date' => $file->result['invoice_date'] ?? null, 'attachments' => [$file->upload_id]]];
-                    }
-                    if (! $file->result['sources']) {
-                        return [['description' => '', 'amount' => '', 'invoice_date' => null, 'attachments' => [$file->upload_id]]];
-                    }
-
-                    return array_map(fn ($source) => ['description' => mb_substr($source['description']."\n来源：".$file->name.'，第 '.$source['page'].' 页 '.($source['region'] ?? ''), 0, 500), ...array_filter(Arr::only($source, ['category', 'voucher_label', 'payment_date', 'kind'])), 'amount' => $source['amount'] ?? '', 'invoice_date' => $source['invoice_date'] ?? null, 'attachments' => [$file->upload_id], 'evidence_source' => ['upload_id' => $file->upload_id, 'candidate_id' => $source['id']]], $file->result['sources']);
-                })->sortBy(fn ($item) => $categoryOrder[$item['category'] ?? '其他费用'] ?? $categoryOrder['其他费用']);
-                $payload['items'] = [...$payload['items'], ...$newItems->values()->all()];
+                $builder = app(ReimbursementDraftItems::class);
+                $newItems = $pending->flatMap(fn (ReimbursementBatchFile $file): array => $builder->build($file->upload_id, $file->name, $file->result));
+                $payload['items'] = [...$payload['items'], ...$builder->ordered($newItems)];
                 $draft->fill(['payload' => $payload, 'revision' => $draft->revision + 1])->save();
                 $this->files($batch)->whereIn('id', $pending->pluck('id'))->update(['draft_id' => $draft->id]);
                 ReimbursementUpload::whereKey($pending->pluck('upload_id'))->update(['draft_id' => $draft->id]);

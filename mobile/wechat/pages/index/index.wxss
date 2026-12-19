@@ -26,3 +26,13 @@
 
 .banner-sub{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .with-quotation .shortcuts{flex-wrap:wrap}.with-quotation .shortcut{flex:0 0 25%}.with-quotation .shortcut:nth-child(n+5){margin-top:32rpx}
+
+.with-station .shortcuts{flex-wrap:wrap;padding:32rpx;border-radius:40rpx}
+.with-station .shortcut{flex:0 0 25%}
+.with-station .shortcut:nth-child(n+5){margin-top:32rpx}
+.with-station .tile-icon{width:96rpx;height:96rpx;border-radius:32rpx}
+.with-station .fast-badge{top:-12rpx;right:-12rpx;padding:4rpx 12rpx;border-width:4rpx;font-size:20rpx;line-height:20rpx}
+.station-shortcut{color:#2864bd;font-weight:600}
+.station-shortcut image,.with-station .shortcut:nth-child(2) image{width:48rpx;height:48rpx}
+.home-screen .station-banner{min-height:0;padding:28rpx;border-radius:36rpx}
+.station-banner .banner-sub{font-size:24rpx;white-space:normal}

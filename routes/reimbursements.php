@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\InvoiceStationController;
 use App\Http\Controllers\ReimbursementBatchController;
 use App\Http\Controllers\ReimbursementController;
 use App\Http\Controllers\ReimbursementDraftController;
@@ -10,15 +11,25 @@ Route::middleware(['auth', 'reimbursement-access'])->prefix('reimbursements')->n
     Route::get('/', [ReimbursementController::class, 'index'])->name('index');
     Route::get('/create', [ReimbursementController::class, 'create'])->name('create');
     Route::post('/drafts', [ReimbursementDraftController::class, 'store'])->middleware('throttle:120,1')->name('drafts.store');
-    Route::prefix('batches')->name('batches.')->middleware('throttle:240,1')->group(function (): void {
-        Route::get('/', [ReimbursementBatchController::class, 'index'])->name('index');
-        Route::post('/', [ReimbursementBatchController::class, 'store'])->name('store');
-        Route::get('/{batch}', [ReimbursementBatchController::class, 'show'])->whereUuid('batch')->name('show');
-        Route::post('/{batch}/files/bulk', [ReimbursementBatchController::class, 'bulkReserve'])->whereUuid('batch')->name('bulk-reserve');
-        Route::post('/{batch}/files/bulk-confirm', [ReimbursementBatchController::class, 'bulkConfirm'])->whereUuid('batch')->name('bulk-confirm');
-        Route::post('/{batch}/files', [ReimbursementBatchController::class, 'reserve'])->whereUuid('batch')->name('reserve');
-        Route::post('/{batch}/start', [ReimbursementBatchController::class, 'start'])->whereUuid('batch')->name('start');
-        Route::post('/{batch}/files/{file}/confirm', [ReimbursementBatchController::class, 'confirm'])->name('confirm');
+    Route::prefix('invoice-station')->name('invoice-station.')->group(function (): void {
+        Route::get('/', [InvoiceStationController::class, 'index'])->name('index');
+        Route::post('/uploads/reserve', [InvoiceStationController::class, 'reserve'])->middleware('throttle:240,1')->name('reserve');
+        Route::post('/uploads/confirm', [InvoiceStationController::class, 'confirm'])->middleware('throttle:240,1')->name('confirm');
+        Route::get('/{item}/preview', [InvoiceStationController::class, 'preview'])->whereUuid('item')->name('preview');
+        Route::put('/{item}', [InvoiceStationController::class, 'update'])->whereUuid('item')->middleware('throttle:120,1')->name('update');
+        Route::post('/{item}/retry', [InvoiceStationController::class, 'retry'])->whereUuid('item')->middleware('throttle:30,1')->name('retry');
+        Route::delete('/{item}', [InvoiceStationController::class, 'destroy'])->whereUuid('item')->middleware('throttle:60,1')->name('destroy');
+        Route::post('/drafts', [InvoiceStationController::class, 'createDraft'])->middleware('throttle:30,1')->name('drafts');
+    });
+    Route::prefix('batches')->name('batches.')->group(function (): void {
+        Route::get('/', [ReimbursementBatchController::class, 'index'])->middleware('throttle:240,1,batch-state')->name('index');
+        Route::post('/', [ReimbursementBatchController::class, 'store'])->middleware('throttle:240,1,batch-state')->name('store');
+        Route::get('/{batch}', [ReimbursementBatchController::class, 'show'])->whereUuid('batch')->middleware('throttle:240,1,batch-state')->name('show');
+        Route::post('/{batch}/files/bulk', [ReimbursementBatchController::class, 'bulkReserve'])->whereUuid('batch')->middleware('throttle:1000,1,batch-files')->name('bulk-reserve');
+        Route::post('/{batch}/files/bulk-confirm', [ReimbursementBatchController::class, 'bulkConfirm'])->whereUuid('batch')->middleware('throttle:1000,1,batch-files')->name('bulk-confirm');
+        Route::post('/{batch}/files', [ReimbursementBatchController::class, 'reserve'])->whereUuid('batch')->middleware('throttle:1000,1,batch-files')->name('reserve');
+        Route::post('/{batch}/start', [ReimbursementBatchController::class, 'start'])->whereUuid('batch')->middleware('throttle:240,1,batch-state')->name('start');
+        Route::post('/{batch}/files/{file}/confirm', [ReimbursementBatchController::class, 'confirm'])->middleware('throttle:1000,1,batch-files')->name('confirm');
     });
     Route::get('/drafts', [ReimbursementDraftController::class, 'index'])->name('drafts.index');
     Route::get('/drafts/{draft}', [ReimbursementDraftController::class, 'show'])->whereUuid('draft')->name('drafts.show');
@@ -26,6 +37,7 @@ Route::middleware(['auth', 'reimbursement-access'])->prefix('reimbursements')->n
     Route::delete('/drafts/{draft}', [ReimbursementDraftController::class, 'destroy'])->whereUuid('draft')->middleware('throttle:30,1')->name('drafts.destroy');
     Route::get('/drafts/{draft}/files/{upload}', [ReimbursementDraftController::class, 'file'])->whereUuid('draft')->name('drafts.file');
     Route::get('/approvals', [ReimbursementController::class, 'approvals'])->name('approvals');
+    Route::get('/workspace', [ReimbursementController::class, 'workspace'])->name('workspace');
     Route::get('/options', [ReimbursementController::class, 'options'])->name('options');
     Route::post('/', [ReimbursementController::class, 'submit'])->middleware('throttle:30,1')->name('submit');
     Route::post('/uploads', [ReimbursementController::class, 'upload'])->middleware('throttle:30,1')->name('upload');
