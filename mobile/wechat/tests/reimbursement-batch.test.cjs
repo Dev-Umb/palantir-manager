@@ -6,6 +6,8 @@ test('five chat selections fill one 500-file batch and a 501st file leaves the s
  assert.equal(p.data.maxBatchFiles,500);
  const wxml=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/batch.wxml'),'utf8');
  assert.match(wxml,/单批上限 \{\{maxBatchFiles\}\} 份/);
+ assert.match(wxml,/<text>已识别待报销 <text[^>]*>\{\{stationCount\}\}<\/text> 份（¥\{\{stationAmount\}\}）<\/text>/);
+ assert.match(wxml,/每单最多选 \{\{maxBatchFiles\}\} 份/);
  assert.match(wxml,/每次最多选 100 份，可分次添加/);
  for(let selection=0;selection<5;selection++){
   p.choose();
