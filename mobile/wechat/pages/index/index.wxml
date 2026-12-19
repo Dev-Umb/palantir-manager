@@ -3,7 +3,7 @@
  <view class="banner-icon"><image src="/assets/icons/stamp@3x.png"/></view><view class="banner-copy"><view class="banner-title">我的审批{{workspace?' · 待办 '+workspace.approvals+' 笔':''}}</view><view class="banner-sub">{{workspace?workspace.latestApproval || '待审金额 ¥'+workspace.approvalAmount:'查看当前节点的报销申请'}}</view></view><view class="banner-action">去审批 ›</view>
 </view>
 <view wx:if="{{canReimburse && workspace.ai_drafts}}" class="home-banner draft-banner" role="button" bindtap="reviewDraft" hover-class="tap-active" hover-stay-time="120">
- <view class="banner-icon"><image src="/assets/icons/spark@3x.png"/></view><view class="banner-copy"><view class="banner-title">AI 草稿已完成 · {{workspace.ai_drafts}} 份待核对</view><view class="banner-sub">{{workspace.manual_originals?'含 '+workspace.manual_originals+' 份原件待手工补录，点击直达':'点击查看原件、核对金额与说明'}}</view></view><view class="banner-action">核对 ›</view>
+ <view class="banner-icon"><image src="/assets/icons/spark@3x.png"/></view><view class="banner-copy"><view class="banner-title">{{workspace.has_station_drafts?'批量报销草稿':'AI 草稿已完成'}} · {{workspace.ai_drafts}} 份{{workspace.has_station_drafts?'待确认':'待核对'}}</view><view class="banner-sub">{{workspace.manual_originals?'含 '+workspace.manual_originals+' 份原件待手工补录，点击直达':workspace.has_station_drafts?'查看费用汇总，确认后提交':'点击查看原件、核对金额与说明'}}</view></view><view class="banner-action">{{workspace.has_station_drafts?'查看':'核对'}} ›</view>
 </view>
 <view class="home-card finance-card">
  <view class="home-row"><text class="finance-label">未回款金额（元）</text><view class="home-link" role="button" bindtap="projects" hover-class="tap-active" hover-stay-time="120">全部项目 ›</view></view>

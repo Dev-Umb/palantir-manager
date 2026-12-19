@@ -167,13 +167,19 @@ class ReimbursementController extends Controller
             + TenderNotification::where('user_id', $user->id)->whereNull('read_at')->count();
 
         $aiCount = $ai->count();
+        $manualFiles = ReimbursementBatchFile::whereIn('draft_id', (clone $ai)->select('id'))
+            ->whereIn('upload_id', ReimbursementUpload::whereIn('evidence_status', ['attention', 'failed'])->select('id'))
+            ->get(['draft_id', 'upload_id'])->groupBy('draft_id');
+        $manualCount = (clone $ai)->whereKey($manualFiles->keys())->get(['id', 'payload'])
+            ->sum(fn (ReimbursementDraft $draft): int => count(array_intersect($draft->attachmentIds(), $manualFiles[$draft->id]->pluck('upload_id')->all())));
 
         return response()->json([...$this->station->workspace($user), 'drafts' => $drafts->count(), 'ai_drafts' => $aiCount, 'unread_drafts' => (clone $ai)->whereNull('viewed_at')->count(),
             'pending' => (clone $pending)->count(), 'pending_cents' => (int) $pending->sum('total_cents'),
             'latest_title' => (clone $drafts)->latest('updated_at')->first(['payload'])?->payload['title'] ?? null,
             'single_ai_id' => $aiCount === 1 ? (clone $ai)->value('id') : null,
+            'has_station_drafts' => $aiCount > 0 && (clone $ai)->whereRelation('batch', 'source', 'invoice_station')->exists(),
             'latest_approval' => $latestApproval,
-            'manual_originals' => ReimbursementBatchFile::whereIn('draft_id', (clone $ai)->select('id'))->whereIn('upload_id', ReimbursementUpload::whereIn('evidence_status', ['attention', 'failed'])->select('id'))->count(), 'unread' => $unread, 'approvals' => $approvalCount, 'approval_cents' => $approvalCents, 'batch_enabled' => (bool) config('reimbursements.batch_enabled')]);
+            'manual_originals' => $manualCount, 'unread' => $unread, 'approvals' => $approvalCount, 'approval_cents' => $approvalCents, 'batch_enabled' => (bool) config('reimbursements.batch_enabled')]);
     }
 
     public function options(Request $request): JsonResponse

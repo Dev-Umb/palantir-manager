@@ -202,24 +202,25 @@ class ReimbursementBatchService
         });
     }
 
-    private function activeDraftIds(ReimbursementBatch $batch): Collection
+    private function activeDrafts(ReimbursementBatch $batch): Collection
     {
         return ReimbursementDraft::where('batch_id', $batch->id)->whereNull('version_id')
-            ->whereJsonLength('payload->items', '>', 0)->pluck('id');
+            ->whereJsonLength('payload->items', '>', 0)->get(['id', 'payload']);
     }
 
-    private function outstandingFiles(ReimbursementBatch $batch, Collection $activeDraftIds): Builder
+    private function outstandingFiles(ReimbursementBatch $batch, Collection $drafts): Builder
     {
-        return $this->files($batch)->where(function (Builder $files) use ($activeDraftIds): void {
+        return $this->files($batch)->where(function (Builder $files) use ($drafts): void {
             $files->where(fn (Builder $unassigned) => $unassigned->where('status', 'failed')->whereNull('draft_id'))
-                ->orWhere(fn (Builder $assigned) => $assigned->whereIn('draft_id', $activeDraftIds)
+                ->orWhere(fn (Builder $assigned) => $assigned->whereIn('draft_id', $drafts->pluck('id'))
+                    ->whereIn('upload_id', $drafts->flatMap->attachmentIds())
                     ->whereIn('status', ['failed', 'recognized'])->awaitingReview());
         });
     }
 
     private function finishedStatus(ReimbursementBatch $batch): string
     {
-        return $this->outstandingFiles($batch, $this->activeDraftIds($batch))->exists() ? 'attention' : 'completed';
+        return $this->outstandingFiles($batch, $this->activeDrafts($batch))->exists() ? 'attention' : 'completed';
     }
 
     public function syncStatus(ReimbursementBatch $batch): void
@@ -234,9 +235,9 @@ class ReimbursementBatchService
 
     public function present(ReimbursementBatch $batch, bool $details = true): array
     {
-        $activeDraftIds = $this->activeDraftIds($batch);
+        $drafts = $this->activeDrafts($batch);
         $files = $this->files($batch)->orderBy('created_at')->get(['id', 'name', 'size', 'mime', 'status', 'draft_id', 'reviewed', 'upload_id']);
-        $outstanding = $files->only($this->outstandingFiles($batch, $activeDraftIds)->pluck('id')->all());
+        $outstanding = $files->only($this->outstandingFiles($batch, $drafts)->pluck('id')->all());
         $status = ! in_array($batch->status, ['uploading', 'processing'], true) && $outstanding->isEmpty()
             ? 'completed' : $batch->status;
 
@@ -245,7 +246,7 @@ class ReimbursementBatchService
             'total' => $files->where('status', '!=', 'excluded')->count(),
             'uploaded' => $files->where('status', 'uploaded')->count(),
             'processed' => $files->whereIn('status', ['recognized', 'failed'])->count(),
-            'draft_count' => $activeDraftIds->count(),
+            'draft_count' => $drafts->count(),
             'draft_notice_requested' => $batch->draft_notice_status !== null,
             'failed_names' => $outstanding->whereNull('draft_id')->pluck('name')->values()->all(),
             'manual_names' => $outstanding->where('status', 'failed')->whereNotNull('draft_id')->pluck('name')->values()->all(),

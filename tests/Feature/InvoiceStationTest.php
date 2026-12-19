@@ -365,6 +365,36 @@ class InvoiceStationTest extends TestCase
         $this->postJson('/reimbursements', $this->submission($draft))->assertCreated()->assertJsonPath('record.total_cents', 1);
     }
 
+    public function test_station_selection_reuses_reviewed_values_and_distinguishes_later_uploads_without_new_recognition(): void
+    {
+        $edited = $this->ready('edited');
+        $recognized = $this->ready('recognized');
+        $this->putJson(self::BASE.'/'.$edited->id, ['revision' => 0, 'items' => [$this->line('67.89')]])->assertOk();
+        Queue::fake();
+        $response = $this->postJson(self::BASE.'/drafts', ['item_ids' => [$edited->id, $recognized->id]])->assertCreated()
+            ->assertJsonPath('draft.batch_source', 'invoice_station')->assertJsonPath('draft.manual_review_count', 0);
+        $draft = ReimbursementDraft::findOrFail($response->json('draft_id'));
+        $url = '/reimbursements/drafts/'.$draft->id;
+        $this->getJson('/reimbursements/workspace')->assertJsonPath('has_station_drafts', true);
+        $this->getJson('/reimbursements/drafts')->assertJsonPath('records.data.0.batch_source', 'invoice_station');
+        $opened = $this->getJson($url)->assertJsonPath('draft.batch_source', 'invoice_station');
+        $rows = collect($opened->json('draft.payload.items'))->keyBy('attachments.0.id');
+        $this->assertSame('67.89', $rows[$edited->upload_id]['amount']);
+        $this->assertSame('市内出行', $rows[$edited->upload_id]['description']);
+        $this->assertSame('reviewed', $rows[$edited->upload_id]['attachments'][0]['evidence_status']);
+        $this->assertSame('completed', $rows[$recognized->upload_id]['attachments'][0]['evidence_status']);
+        $this->assertTrue($rows->every(fn (array $row): bool => $row['attachments'][0]['from_invoice_station']));
+        $extra = ReimbursementUpload::factory()->create(['user_id' => $this->owner->id]);
+        $payload = $draft->payload;
+        $payload['items'][] = ['amount' => '', 'description' => '', 'attachments' => [$extra->id]];
+        $this->putJson($url, ['revision' => $draft->revision, 'payload' => $payload])->assertOk()
+            ->assertJsonPath('draft.payload.items.2.attachments.0.from_invoice_station', false);
+        $this->getJson($url)->assertJsonPath('draft.manual_review_count', 1)
+            ->assertJsonPath('draft.payload.items.2.attachments.0.from_invoice_station', false);
+        $this->assertNull($draft->fresh()->version_id);
+        Queue::assertNothingPushed();
+    }
+
     public function test_manual_multi_line_pdf_takes_precedence_and_submits_from_existing_pc_draft_then_archives(): void
     {
         $item = $this->ready();
