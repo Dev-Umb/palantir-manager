@@ -394,6 +394,218 @@ async function invoiceReview(t,items,choices=[true]){
  return {page,api,calls,modals,toasts,redirects,remove};
 }
 
+async function appendReview(t,recognize,rows=1){
+ const fixture=await invoiceReview(t,Array.from({length:rows},(_,i)=>({
+  amount:'10.10',description:'既有费用'+i,attachments:[{id:'old-'+i,name:'已核对.pdf',size:1024,evidence_status:'reviewed'}]
+ })));
+ const {api,page,calls}=fixture,request=api.request;
+ const uploads=[];
+ api.upload=async(url,filePath,data)=>{
+  const context=JSON.parse(data.draft_context);
+  uploads.push(context);
+  assert.equal(context.revision,page.draftRevision);
+  const name=filePath.split('/').pop();
+  return {file:{name,id:'new-'+uploads.length,mime:name.endsWith('.pdf')?'application/pdf':'image/jpeg',size:20},draft:{revision:context.revision+2}};
+ };
+ api.request=async(url,method,data)=>{
+  if(url.endsWith('/evidence'))return recognize(url,method,data);
+  if(url.endsWith('/evidence/review')){
+   calls.push({url,method,data});
+   return {status:'reviewed'};
+  }
+  return request(url,method,data);
+ };
+ const append=async(...names)=>{
+  await page.uploadAttachments(names.map(name=>({name,path:'/tmp/'+name,size:20})));
+  await new Promise(resolve=>setImmediate(resolve));
+ };
+ const field=(key,value)=>page.editorField({currentTarget:{dataset:{key}},detail:{value}});
+ return {...fixture,uploads,append,field};
+}
+
+test('appended failed receipt offers one manual expense, saves before review and submits the exact total',async t=>{
+ const {page,append,field,calls,toasts}=await appendReview(t,()=>({status:'failed',result:null}));
+ await append('手写收据.jpg');
+ assert.equal(page.data.expenseEditor?.manualUploadId,'new-1');
+ assert.equal(page.data.expenseEditor.files[0].name,'手写收据.jpg');
+ assert.equal(page.data.total,'10.10');assert.equal(page.data.groupedCount,1);
+ field('amount','0.00');field('description','打印资料');
+ await page.saveExpense();assert.ok(page.data.expenseEditor.error);
+ field('amount','2.01');field('description','  ');await page.saveExpense();
+ assert.ok(page.data.expenseEditor.error);assert.equal(page.data.total,'10.10');
+ field('categoryIndex',8);field('description','打印资料');
+ const first=page.saveExpense();await page.saveExpense();await first;
+ assert.equal(page.data.expenseEditor,null);assert.equal(page.data.reviewComplete,true);
+ assert.equal(page.data.items.length,2);assert.equal(page.data.groupedCount,2);assert.equal(page.data.total,'12.11');
+ assert.equal(page.data.expenseGroups.find(group=>group.description==='办公打印费').total,'2.01');
+ assert.equal(calls.at(-2).method,'PUT');assert.equal(calls.at(-2).data.payload.items[1].amount,'2.01');
+ assert.equal(calls.at(-1).url,'/reimbursements/uploads/new-1/evidence/review');
+ assert.equal(calls.filter(call=>call.url.endsWith('/evidence/review')).length,1);
+ assert.equal(page.data.items[1].attachments[0].evidence_status,'reviewed');assert.equal(toasts.length,1);
+ assert.equal(calls.some(call=>call.url==='/reimbursements'),false);
+ await page.submit();
+ const sent=calls.at(-1).data;
+ assert.equal(calls.at(-1).url,'/reimbursements');assert.equal(sent.items.length,2);
+ assert.equal(sent.items[1].invoice_date,null);assert.equal(sent.items[1].description,'打印资料');
+ assert.deepEqual(Array.from(sent.items[1].attachments),['new-1']);assert.equal(sent.items[1].evidence_source,undefined);
+});
+
+test('appended empty or incomplete results open in turn, deferral retains the original and a valid undated expense is automatic',async t=>{
+ const responses=[
+  {status:'completed',result:{items:[]}},
+  {status:'attention',result:{items:[{id:'1-1',amount:null,description:'寄件',category:'邮寄物流费',kind:'payment',payment_date:'2026-12-10',voucher_label:'微信支付'}]}},
+  {status:'completed',result:{items:[{id:'1-1',page:1,amount:'0.20',description:'收费站'}]}}
+ ];
+ const {page,append,field,calls}=await appendReview(t,()=>responses.shift());
+ page.data.stationDraft=true;
+ await append('空白.pdf','付款.jpg','车票.pdf');
+ assert.equal(page.data.expenseEditor?.manualUploadId,'new-1');
+ assert.equal(page.data.total,'10.30');assert.equal(page.data.reviewRows.length,2);
+ field('amount','25');page.closeExpense();
+ assert.equal(page.data.expenseEditor?.manualUploadId,'new-2');
+ assert.equal(page.data.expenseEditor.amount,'');assert.equal(page.data.expenseEditor.date,'2026-12-10');
+ assert.equal(page.data.expenseEditor.description,'寄件');
+ assert.equal(page.data.items[1].amount,'');assert.equal(page.data.items[1].attachments[0].id,'new-1');
+ field('amount','7.05');await page.saveExpense();
+ assert.equal(page.data.expenseEditor,null);assert.equal(page.data.total,'17.35');
+ assert.equal(page.data.reviewRows.length,1);assert.equal(page.data.nonstandardRows.length,1);
+ assert.equal(page.data.items[2].payment_date,'2026-12-10');
+ assert.equal(page.data.items[2].voucher_label,'微信支付');
+ assert.equal(calls.filter(call=>call.url.endsWith('/evidence/review')).length,1);
+ page.editExpense({currentTarget:{dataset:{i:1}}});
+ assert.equal(page.data.expenseEditor.manualUploadId,'new-1');
+ field('amount','3.13');field('description','收据');await page.saveExpense();
+ assert.equal(page.data.total,'20.48');assert.equal(page.data.items.length,4);
+ assert.equal(page.data.reviewComplete,true);
+});
+
+test('manual fallback preserves input on failed confirmation and retries without appending a second expense',async t=>{
+ const {api,page,append,field,calls,toasts}=await appendReview(t,()=>{throw Error('识别请求失败');});
+ await append('资料.pdf');
+ assert.equal(page.data.expenseEditor?.manualUploadId,'new-1');
+ field('amount','1.10');field('description','打印');
+ const request=api.request;let offline=true,reviewFails=true;
+ api.request=async(url,method,data)=>{
+  if(method==='PUT'&&offline){offline=false;throw Error('草稿断线');}
+  if(url.endsWith('/evidence/review')&&reviewFails){reviewFails=false;throw Error('确认失败');}
+  return request(url,method,data);
+ };
+ await page.saveExpense();assert.equal(page.data.expenseEditor.amount,'1.10');
+ assert.equal(calls.some(call=>call.url.endsWith('/evidence/review')),false);
+ await page.saveExpense();assert.equal(page.data.expenseEditor.description,'打印');
+ assert.equal(page.data.reviewComplete,false);assert.equal(toasts.length,0);
+ await page.saveExpense();assert.equal(page.data.expenseEditor,null);
+ assert.equal(page.data.items.length,2);assert.equal(page.data.total,'11.20');
+ assert.equal(page.data.reviewComplete,true);assert.equal(toasts.length,1);
+});
+
+test('batch manual add and append work past 50 items and the old 200 MB cap without changing final row or leaving an empty expense',async t=>{
+ const {page,append,uploads}=await appendReview(t,()=>({status:'completed',result:{items:[
+  {id:'1-1',page:1,amount:'1.01',description:'住宿'},{id:'2-1',page:2,amount:'2.02',description:'餐费'}
+ ]}}),50);
+ const original=page.data.items.at(-1);
+ page.add({});assert.equal(page.data.items.length,51);assert.equal(page.data.expenseEditor?.rowIndex,50);
+ page.closeExpense();assert.equal(page.data.items.length,50);
+ for(const row of page.data.items)row.attachments[0].size=5*1024*1024;
+ page.refreshAttachments();
+ await append('多页.pdf');
+ assert.equal(uploads[0].item,50);assert.equal(page.data.items.length,52);
+ assert.equal(page.data.items[49],original);assert.equal(original.amount,'10.10');assert.equal(original.attachments.length,1);
+ assert.equal(page.data.total,'508.03');assert.equal(page.data.expenseEditor,null);
+ const buttons=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/form.wxml'),'utf8').split('class="batch-expense-actions">')[1].split('</view>')[0];
+ assert.doesNotMatch(buttons,/items.length>=50\b/);
+});
+
+test('actual batch limit rejects manual add and file append before touching existing expenses or starting upload',async t=>{
+ const {page,append,uploads}=await appendReview(t,()=>assert.fail('unexpected recognition'),500);
+ page.add({});assert.equal(page.data.expenseEditor,null);assert.match(page.data.error,/500/);
+ await append('满额.jpg');
+ assert.equal(page.data.items.length,500);assert.equal(uploads.length,0);assert.equal(page.data.attachmentCards.length,500);
+ assert.equal(page.data.items[499].attachments.length,1);assert.equal(page.data.pendingUploads.length,0);
+});
+
+test('late append failures wait for active editing and respect removed originals, hidden pages and account changes',async t=>{
+ const pending=[];
+ const {page,append,field,remove,api}=await appendReview(t,()=>new Promise(resolve=>pending.push(resolve)));
+ const fail=async i=>{pending[i]({status:'failed'});await new Promise(resolve=>setImmediate(resolve));};
+ await append('收据.jpg','补票.pdf','车票.pdf','交通图片.jpg');
+ assert.equal(page.data.recognizingAppends,4);
+ page.editExpense({currentTarget:{dataset:{i:0}}});field('description','正在手改');
+ await fail(0);assert.equal(page.data.expenseEditor.description,'正在手改');
+ assert.equal(page.data.recognizingAppends,3);
+ page.saveExpense();assert.equal(page.data.expenseEditor.manualUploadId,'new-1');
+ assert.equal(page.data.items[0].description,'正在手改');
+ page.closeExpense();page.onHide();await fail(1);
+ assert.equal(page.data.expenseEditor,null);
+ page.onShow();assert.equal(page.data.expenseEditor.manualUploadId,'new-2');
+ page.closeExpense();await remove('new-3');await fail(2);
+ assert.equal(page.data.expenseEditor,null);assert.equal(page.data.items.length,4);
+ assert.equal(page.data.recognizingAppends,1);
+ api.epoch=()=>2;await fail(3);page.onShow();
+ assert.equal(page.data.expenseEditor,null);assert.equal(page.data.total,'10.10');
+});
+
+test('append interrupted before transfer stays visible and retries on its original row',async t=>{
+ const {api,page,append,uploads}=await appendReview(t,()=>({status:'failed'}));
+ const request=api.request;let offline=true;
+ api.request=async(url,method,data)=>{
+  if(method==='PUT' && offline){offline=false;throw Error('草稿未保存');}
+  return request(url,method,data);
+ };
+ await append('收据.jpg');
+ assert.equal(uploads.length,0);assert.equal(page.data.expenseEditor,null);
+ assert.equal(page.data.reviewRows[0].selected.failed,true);
+ assert.equal(page.data.reviewRows[0].selected.message,'草稿未保存');
+ page.retryEvidence({currentTarget:{dataset:{index:1}}});await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(page.data.expenseEditor?.manualUploadId,'new-1');
+ assert.equal(page.data.items.length,2);assert.equal(page.data.recognizingAppends,0);
+ assert.equal(page.data.items[1].failed.length,0);
+});
+
+test('an upload error stays retriable and a duplicate or partially usable original never suggests double billing',async t=>{
+ const states=[
+  {status:'attention',result:{items:[],issues:[{page:1,message:'本单已有相同文件，请移除重复附件，或确认仅作为补充凭证。'}]}},
+  {status:'attention',result:{items:[{id:'1-1',page:1,amount:'4.05',description:'快递'},{id:'2-1',amount:null,description:'待查'}]}},
+  {status:'completed',result:{items:[{id:'1-1',page:1,amount:'0.00',description:'复印'}]}}
+ ];
+ const {api,page,append}=await appendReview(t,()=>states.shift());
+ const upload=api.upload;
+ api.upload=async()=>{throw Error('上传中断');};
+ await append('上传失败.jpg');assert.equal(page.data.expenseEditor,null);
+ assert.equal(page.data.reviewRows[0].selected.failed,true);assert.equal(states.length,3);
+ api.upload=upload;
+ page.retryEvidence({currentTarget:{dataset:{index:1}}});await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(page.data.reviewRows[0].selected.id,'new-1');assert.match(page.data.reviewRows[0].selected.message,/相同文件/);
+ await append('多页.pdf');assert.equal(page.data.expenseEditor,null);assert.equal(page.data.total,'14.15');
+ assert.equal(page.data.items.length,3);assert.equal(page.data.reviewRows.length,2);
+ await append('金额无效.jpg');assert.equal(page.data.expenseEditor?.manualUploadId,'new-3');
+ assert.equal(page.data.expenseEditor.amount,'');assert.equal(page.data.total,'14.15');
+});
+
+test('draft conflict prevents acknowledging a failed original or replacing manual input',async t=>{
+ const {api,page,append,field,toasts,calls}=await appendReview(t,()=>({status:'failed'}));
+ await append('停车收据.jpg');field('amount','0.40');field('description','停车');
+ api.request=async()=>{throw Object.assign(Error('草稿已更新'),{status:409});};
+ await page.saveExpense();
+ assert.equal(page.data.draftConflict,true);assert.equal(page.data.busy,false);
+ assert.equal(page.data.expenseEditor.amount,'0.40');assert.equal(page.data.reviewComplete,false);
+ assert.equal(calls.some(call=>call.url.endsWith('/evidence/review')),false);assert.equal(toasts.length,0);
+});
+
+test('large batch limits use distinct original counts and total bytes, leaving space for one last valid manual expense',async t=>{
+ const {page,uploads,append,field}=await appendReview(t,()=>({status:'failed'}),499);
+ page.add({});field('amount','0.01');field('description','手工新增');page.saveExpense();
+ assert.equal(page.data.items.length,500);assert.equal(page.data.total,'5039.91');
+ page.remove({currentTarget:{dataset:{i:499}}});
+ page.data.items[0].attachments.push({id:'extra',name:'补充.jpg',size:1});
+ page.refreshAttachments();await append('新文件.jpg');
+ assert.match(page.data.error,/500 份原件/);assert.equal(uploads.length,0);
+ page.data.items[0].attachments.pop();
+ for(const row of page.data.items)row.attachments[0].size=3*1024*1024;
+ page.refreshAttachments();await append('新文件.jpg');
+ assert.match(page.data.error,/1 GB/);assert.equal(uploads.length,0);assert.equal(page.data.items.length,499);
+});
+
 test('station drafts open on editable totals and submit the station values only on explicit confirmation',async t=>{
  const original={id:'original',name:'车票.pdf',from_invoice_station:true,evidence_status:'reviewed'};
  const draft={id:'station',batch_source:'invoice_station',batch_id:'batch',revision:5,payload:{

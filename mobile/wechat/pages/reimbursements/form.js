@@ -1,4 +1,6 @@
 const api=require('../../services/api'),u=require('../../utils/page'),oa=require('./common');
+const maxBatchExpenses=500;
+const batchLimitMessage='每份草稿最多 '+maxBatchExpenses+' 笔费用，请拆单或先移除不需要的费用';
 const emptyItem=()=>({key:oa.uuid(),description:'',invoice_date:'',amount:'',attachments:[],failed:[]});
 function planInvoiceRemoval(rows,id){
  const items=[];
@@ -86,7 +88,10 @@ function ccChoices(options,selected,previous){
 
 Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:false,expenseGroups:[],attachmentCards:[],title:'',note:'',typeIndex:0,types:['差旅交通','客户招待','办公采购','其他'],items:[emptyItem()],cc:[],users:[],financeNames:'',unavailableCc:[],total:'0.00',busy:false,uploading:false,error:'',loading:false,draftStatus:'',draftConflict:false},
  onLoad(o){this.closed=false;this.ready=false;this.draftId=oa.uuid();this.draftRevision=0;
- const originalSetData=this.setData.bind(this);this.setData=(data,callback)=>{setFormData(originalSetData,data,callback);if(Object.prototype.hasOwnProperty.call(data,'items')){this.refreshAttachments();if(this.ready && this.data.batchId && !this.batchEvidence){const seen=new Set();for(const f of this.data.items.flatMap(r=>r.attachments)){if(seen.has(f.id))continue;seen.add(f.id);if(['queued','processing'].includes(f.evidence_status) && !f.evidencePolling && !f.evidenceLoaded)this.recognizeEvidence(f);}}}if(this.ready && ['title','note','typeIndex','items','cc'].some(k=>Object.prototype.hasOwnProperty.call(data,k)))this.scheduleDraft();};this.key=oa.uuid();this.epoch=api.epoch();this.clearDraft=api.onClear(()=>{clearTimeout(this.draftTimer);this.ready=false;this.draftRevision=0;this.saveRequest=null;this.localFiles=[];this.setData({cc:[],users:[],financeNames:'',unavailableCc:[],expenseEditor:null,previewRowKey:null,association:null,attachmentCards:[],reviewRows:[],rowViews:[],expenseGroups:[],pendingUploads:[]});this.cancelInvoiceReview();this.pending=null;this.previous=null;this.allowed=false;this.setData({busy:false,uploading:false});});u.attach(this,{items:[],users:[],title:'',note:'',cc:[],total:'0.00'});if(!u.requireLogin())return;u.run(this,async()=>{const options=await api.request('/reimbursements/options');if(this.closed || this.epoch!==api.epoch())return {};this.setData({types:options.types,typeLabels:options.types.map(t=>t==='差旅交通'?'差旅交通费':t)});this.template=options.wechat_template;this.allowed=options.capabilities.submit;if(!this.allowed)throw Error('当前账号不能发起报销');let values={items:this.data.items};let draftId=o.draft;if(!o.id && !draftId){const drafts=(await api.request('/reimbursements/drafts')).records.data;if(this.closed || this.epoch!==api.epoch())return {};if(drafts.length){const latest=drafts[0];const choice=await new Promise(resolve=>wx.showModal({title:'有未完成的报销草稿',content:(latest.payload.title||'未命名报销')+'\n保存于 '+oa.timestamp(latest.updated_at),confirmText:'继续编辑',cancelText:'新建报销',success:resolve,fail:()=>resolve({confirm:false})}));if(this.closed || this.epoch!==api.epoch())return {};if(choice.confirm)draftId=latest.id;}}if(draftId){const draft=(await api.request('/reimbursements/drafts/'+draftId)).draft;if(this.closed || this.epoch!==api.epoch())return {};this.draftId=draft.id;this.draftRevision=draft.revision;const r=draft.payload;if(r.reimbursement_id){const previous=(await api.request('/reimbursements/versions/'+draft.source_version_id)).record;if(this.closed || this.epoch!==api.epoch())return {};if(!previous.can_resubmit)throw Error('原申请已变化，请从报销清单重新打开');this.previous=previous;}values={batchId:draft.batch_id,stationDraft:draft.batch_source==='invoice_station',batchPendingReview:draft.batch_pending_review,batchIssues:(draft.batch_issues||[]).join('；'),title:r.title||'',note:r.note||'',typeIndex:Math.max(0,this.data.types.indexOf(r.type)),items:r.items.map(i=>({...i,description:i.description||'',amount:i.amount||'',invoice_date:i.invoice_date||'',key:oa.uuid(),failed:[]})),cc:r.cc.map(String),draftStatus:'已保存',total:oa.money(r.items.reduce((sum,i)=>sum+(oa.cents(i.amount)||0),0))};}else if(o.id){const r=(await api.request('/reimbursements/versions/'+o.id)).record;if(this.closed || this.epoch!==api.epoch())return {};if(!r.can_resubmit)throw Error('此申请不可修改重提');this.previous=r;values={title:r.title,note:r.note,typeIndex:this.data.types.indexOf(r.type),items:r.items.map(i=>({...i,key:oa.uuid(),failed:[]})),cc:r.cc.map(p=>String(p.id)),total:oa.money(r.total_cents)};}if(this.closed || this.epoch!==api.epoch())return {};if(this.draftRevision)this.savedPayload=JSON.stringify(this.draftPayload({...this.data,...values}));this.ready=true;return {...values,...ccChoices(options,values.cc||[],this.previous)};});},onHide(){this.flushDraft().catch(()=>{});},onUnload(){clearTimeout(this.draftTimer);this.flushDraft().catch(()=>{});this.closed=true;this.cancelInvoiceReview();if(this.clearDraft)this.clearDraft();u.unload.call(this);},
+ const originalSetData=this.setData.bind(this);this.setData=(data,callback)=>{setFormData(originalSetData,data,callback);if(Object.prototype.hasOwnProperty.call(data,'items')){this.refreshAttachments();if(this.ready && this.data.batchId && !this.batchEvidence){const seen=new Set();for(const f of this.data.items.flatMap(r=>r.attachments)){if(seen.has(f.id))continue;seen.add(f.id);if(['queued','processing'].includes(f.evidence_status) && !f.evidencePolling && !f.evidenceLoaded)this.recognizeEvidence(f);}}}if(this.ready && ['title','note','typeIndex','items','cc'].some(k=>Object.prototype.hasOwnProperty.call(data,k)))this.scheduleDraft();};this.key=oa.uuid();this.epoch=api.epoch();this.clearDraft=api.onClear(()=>{clearTimeout(this.draftTimer);this.ready=false;this.draftRevision=0;this.saveRequest=null;this.localFiles=[];this.manualOffers?.clear();this.setData({cc:[],users:[],financeNames:'',unavailableCc:[],expenseEditor:null,previewRowKey:null,association:null,attachmentCards:[],reviewRows:[],rowViews:[],expenseGroups:[],pendingUploads:[]});this.cancelInvoiceReview();this.pending=null;this.previous=null;this.allowed=false;this.setData({busy:false,uploading:false});});u.attach(this,{items:[],users:[],title:'',note:'',cc:[],total:'0.00'});if(!u.requireLogin())return;u.run(this,async()=>{const options=await api.request('/reimbursements/options');if(this.closed || this.epoch!==api.epoch())return {};this.setData({types:options.types,typeLabels:options.types.map(t=>t==='差旅交通'?'差旅交通费':t)});this.template=options.wechat_template;this.allowed=options.capabilities.submit;if(!this.allowed)throw Error('当前账号不能发起报销');let values={items:this.data.items};let draftId=o.draft;if(!o.id && !draftId){const drafts=(await api.request('/reimbursements/drafts')).records.data;if(this.closed || this.epoch!==api.epoch())return {};if(drafts.length){const latest=drafts[0];const choice=await new Promise(resolve=>wx.showModal({title:'有未完成的报销草稿',content:(latest.payload.title||'未命名报销')+'\n保存于 '+oa.timestamp(latest.updated_at),confirmText:'继续编辑',cancelText:'新建报销',success:resolve,fail:()=>resolve({confirm:false})}));if(this.closed || this.epoch!==api.epoch())return {};if(choice.confirm)draftId=latest.id;}}if(draftId){const draft=(await api.request('/reimbursements/drafts/'+draftId)).draft;if(this.closed || this.epoch!==api.epoch())return {};this.draftId=draft.id;this.draftRevision=draft.revision;const r=draft.payload;if(r.reimbursement_id){const previous=(await api.request('/reimbursements/versions/'+draft.source_version_id)).record;if(this.closed || this.epoch!==api.epoch())return {};if(!previous.can_resubmit)throw Error('原申请已变化，请从报销清单重新打开');this.previous=previous;}values={batchId:draft.batch_id,stationDraft:draft.batch_source==='invoice_station',batchPendingReview:draft.batch_pending_review,batchIssues:(draft.batch_issues||[]).join('；'),title:r.title||'',note:r.note||'',typeIndex:Math.max(0,this.data.types.indexOf(r.type)),items:r.items.map(i=>({...i,description:i.description||'',amount:i.amount||'',invoice_date:i.invoice_date||'',key:oa.uuid(),failed:[]})),cc:r.cc.map(String),draftStatus:'已保存',total:oa.money(r.items.reduce((sum,i)=>sum+(oa.cents(i.amount)||0),0))};}else if(o.id){const r=(await api.request('/reimbursements/versions/'+o.id)).record;if(this.closed || this.epoch!==api.epoch())return {};if(!r.can_resubmit)throw Error('此申请不可修改重提');this.previous=r;values={title:r.title,note:r.note,typeIndex:this.data.types.indexOf(r.type),items:r.items.map(i=>({...i,key:oa.uuid(),failed:[]})),cc:r.cc.map(p=>String(p.id)),total:oa.money(r.total_cents)};}if(this.closed || this.epoch!==api.epoch())return {};if(this.draftRevision)this.savedPayload=JSON.stringify(this.draftPayload({...this.data,...values}));this.ready=true;return {...values,...ccChoices(options,values.cc||[],this.previous)};});},
+ onShow(){this.hidden=false;this.showNextManualExpense();},
+ onHide(){this.hidden=true;this.flushDraft().catch(()=>{});},
+ onUnload(){clearTimeout(this.draftTimer);this.flushDraft().catch(()=>{});this.closed=true;this.cancelInvoiceReview();if(this.clearDraft)this.clearDraft();u.unload.call(this);},
 
  draftPayload(data=this.data){return {title:data.title,note:data.note,type:data.types[data.typeIndex],cc:data.cc.map(Number),items:data.items.map(i=>({description:i.description,amount:i.amount,...metadata(i),invoice_date:i.invoice_date||null,attachments:i.attachments.map(a=>a.id),...(i.evidence_source?{evidence_source:i.evidence_source}:{})})),...(this.previous?{reimbursement_id:this.previous.reimbursement_id,expected_version:this.previous.number}:{})};},
  scheduleDraft(){if(!this.draftRevision || this.pending || this.closed || this.data.draftConflict)return;if(!this.saveRequest && this.savedPayload===JSON.stringify(this.draftPayload()))return;clearTimeout(this.draftTimer);this.setData({draftStatus:'待保存'});this.draftTimer=setTimeout(()=>this.flushDraft().catch(()=>{}),1200);},
@@ -96,9 +101,15 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
  input(e){if(this.pending || this.ready===false)return;this.setData({[e.currentTarget.dataset.key]:e.detail.value});},type(e){if(!this.pending)this.setData({typeIndex:Number(e.detail.value)});},
  clearDate(e){this.itemInput({...e,detail:{value:''}});},
  itemInput(e){if(this.pending)return;const {i,key}=e.currentTarget.dataset,items=this.data.items;items[i][key]=key==='description'?oa.shortDescription(e.detail.value):e.detail.value;this.setData({items,total:oa.money(items.reduce((sum,r)=>sum+(oa.cents(r.amount)||0),0))});},
- add(e){if(this.pending || this.data.items.length>=50)return;
-  this.setData({items:[...this.data.items,emptyItem()]});
-  if(e && this.data.batchId)this.editExpense({currentTarget:{dataset:{i:this.data.items.length-1}}});
+ add(e){
+  if(this.pending || this.data.busy || this.data.uploading || (e && this.data.expenseEditor))return;
+  if(this.data.items.length>=(this.data.batchId?maxBatchExpenses:50)){
+   if(this.data.batchId)this.setData({error:batchLimitMessage});
+   return;
+  }
+  const item=emptyItem();
+  this.setData({items:[...this.data.items,item],error:''});
+  if(e && this.data.batchId)this.editExpense({currentTarget:{dataset:{i:this.data.items.length-1}}},true);
  },remove(e){if(this.pending || this.data.uploading)return;const items=this.data.items.filter((_,i)=>i!==Number(e.currentTarget.dataset.i));this.setData({items,total:oa.money(items.reduce((sum,r)=>sum+(oa.cents(r.amount)||0),0))});},
  cc(e){
   if(!this.ready || this.pending || this.data.busy || this.epoch!==api.epoch())return;
@@ -127,7 +138,8 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
     if(!byId.has(file.id)){
      byId.set(file.id,cards.length);
      cards.push({id:file.id,key:file.id,name:file.name,mime:file.mime,path:file.path,size:file.size,state:file.evidence_status||'已上传',
-      stateLabel:states[file.evidence_status]||'已上传',red:!!(file.evidence_status && file.recognitionError)||['failed','attention'].includes(file.evidence_status),
+      manualEntry:!!file.manualEntry,stateLabel:file.manualEntry?'待手动补录':states[file.evidence_status]||'已上传',
+      red:!!file.manualEntry||!!(file.evidence_status && file.recognitionError)||['failed','attention'].includes(file.evidence_status),
       message:file.recognitionError||(file.evidence_status==='reviewed'?'':file.evidence_result?.issues?.map(issue=>'第 '+issue.page+' 页：'+issue.message).join('；'))||''});
     }
     const cardIndex=byId.get(file.id);
@@ -160,6 +172,8 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
    const card={key:file.localKey,path:file.path,name:file.name,stateLabel:file.uploading?'上传中':'等待上传',cardIndex:cards.length};
    cards.push(card);pendingUploads.push(card);
   }
+  const recognizingAppends=cards.filter(file=>file.id && ['queued','processing'].includes(file.state) &&
+   localByPath.get(file.path)?.uploadedId===file.id).length;
   const eligible=rowViews.filter(row=>!row.needsReview);
   const grouped=oa.expenseSummary(eligible.map(row=>({...this.data.items[row.rowIndex],cents:oa.cents(row.amount)})));
   const expenseGroups=grouped.groups.map(group=>{
@@ -169,7 +183,7 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
   });
   const editor=this.data.expenseEditor;
   const current=editor && rowViews.find(row=>row.key===editor.key);
-  this.setData({attachmentCards:cards,reviewRows,rowViews,expenseGroups,groupedCount:eligible.length,pendingUploads,
+  this.setData({attachmentCards:cards,reviewRows,rowViews,expenseGroups,groupedCount:eligible.length,pendingUploads,recognizingAppends,
    reviewComplete:rowViews.length>0 && !pendingUploads.length && rowViews.every(row=>row.files.length && !row.needsReview && oa.cents(row.amount) && row.description && row.files.every(file=>!['queued','processing'].includes(file.state))),
    nonstandardRows:rowViews.filter(row=>row.nonstandard && !row.needsReview),allExpanded:expenseGroups.length>0 && expenseGroups.every(group=>group.open),
    ...(editor?{expenseEditor:current?{...editor,files:current.files,rowIndex:current.rowIndex}:null}:{})},()=>this.fitExpenseEditor());
@@ -178,11 +192,43 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
   const {i}=e.currentTarget.dataset;
   this.itemInput({currentTarget:{dataset:{i,key:'category'}},detail:{value:oa.categoryLabels[Number(e.detail.value)]}});
  },
- editExpense(e){
+ showNextManualExpense(){
+  if(!this.manualOffers?.size || !this.data.batchId || this.closed || this.hidden || this.pending || this.batchEvidence ||
+   this.removingInvoice || this.data.busy || this.data.uploading || this.data.draftConflict || this.data.expenseEditor ||
+   this.data.association || this.data.previewRowKey || this.data.invoiceReview || this.epoch!==api.epoch())return;
+  for(const id of this.manualOffers){
+   this.manualOffers.delete(id);
+   const i=this.data.items.findIndex(row=>row.attachments.length===1 && row.attachments[0].id===id &&
+    row.attachments[0].manualEntry && !row.evidence_source && !row.amount && !row.description);
+   if(i<0)continue;
+   this.editExpense({currentTarget:{dataset:{i}}});
+   return;
+  }
+ },
+ editExpense(e,newExpense=false){
   if(this.pending||this.data.busy||this.data.uploading)return;
   const row=this.data.rowViews[Number(e.currentTarget.dataset.i)];
   if(!row)return;
-  this.setData({editorHeight:300,expenseEditor:{...row,date:row.kind && row.kind!=='invoice'?row.payment_date:row.invoice_date,categoryIndex:oa.categoryLabels.indexOf(row.category)}},()=>this.fitExpenseEditor());
+  const file=this.data.items[row.rowIndex].attachments[0];
+  const edit={...row,newExpense,manageFiles:newExpense,date:row.kind && row.kind!=='invoice'?row.payment_date:row.invoice_date};
+  if(row.files.length===1 && file?.manualEntry){
+   this.manualOffers?.delete(file.id);
+   edit.manualUploadId=file.id;
+   const candidates=file.evidence_result?.items||[];
+   if(candidates.length===1){
+    const candidate=candidates[0];
+    edit.kind=row.kind||candidate.kind;
+    edit.voucher_label=candidate.voucher_label;
+    edit.voucher=candidate.voucher_label||row.voucher;
+    edit.description=row.description||oa.shortDescription(candidate.description);
+    edit.categoryIndex=oa.categoryLabels.indexOf(this.data.items[row.rowIndex].category||oa.expenseCategory(candidate));
+    const date=edit.kind && edit.kind!=='invoice'?candidate.payment_date:candidate.invoice_date;
+    if(!edit.date && oa.validInvoiceDate(date))edit.date=date;
+    if(!edit.amount && oa.cents(candidate.amount))edit.amount=candidate.amount;
+   }
+   edit.warning=file.evidence_result?.issues?.length?row.files[0].message:'';
+  }
+  this.setData({editorHeight:300,expenseEditor:edit},()=>this.fitExpenseEditor());
  },
  fitExpenseEditor(){
   const key=this.data.expenseEditor?.key;
@@ -195,25 +241,63 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
   }).exec();
  },
  editorField(e){
-  if(!this.data.expenseEditor)return;
-  this.setData({['expenseEditor.'+e.currentTarget.dataset.key]:e.detail.value});
+  if(!this.data.expenseEditor || this.data.busy)return;
+  this.setData({['expenseEditor.'+e.currentTarget.dataset.key]:e.detail.value,'expenseEditor.error':''});
  },
- clearEditorDate(){if(this.data.expenseEditor)this.setData({'expenseEditor.date':''});},
- closeExpense(){this.setData({expenseEditor:null});},
+ clearEditorDate(){if(this.data.expenseEditor && !this.data.busy)this.setData({'expenseEditor.date':''});},
+ closeExpense(){
+  if(this.data.busy || this.data.uploading)return;
+  const edit=this.data.expenseEditor;
+  const blank=edit?.newExpense && this.data.items.find(row=>row.key===edit.key && !row.amount && !row.description && !row.attachments.length && !row.failed.length);
+  this.setData({expenseEditor:null,...(blank?{items:this.data.items.filter(row=>row!==blank)}:{})});
+  this.showNextManualExpense();
+ },
  saveExpense(){
   const edit=this.data.expenseEditor,items=this.data.items;
-  if(!edit||this.pending||this.data.busy)return;
+  if(!edit||this.pending||this.data.busy||this.data.uploading||this.closed||this.epoch!==undefined && this.epoch!==api.epoch())return;
   const row=items.find(item=>item.key===edit.key);
   if(!row)return this.closeExpense();
   if(!oa.cents(edit.amount)||!edit.description.trim()||(edit.date&&!oa.validInvoiceDate(edit.date))){
    this.setData({'expenseEditor.error':'请填写有效的金额、说明或日期'},()=>this.fitExpenseEditor());return;
   }
+  if(edit.manualUploadId && (row.attachments.length!==1 || row.attachments[0].id!==edit.manualUploadId || !row.attachments[0].manualEntry)){
+   this.setData({'expenseEditor.error':'原件已变化，请重新打开核对'});return;
+  }
   const dateKey=edit.kind && edit.kind!=='invoice'?'payment_date':'invoice_date';
   row[dateKey]=edit.date||'';
   row.amount=edit.amount;row.category=oa.categoryLabels[Number(edit.categoryIndex)];
   if(edit.kind)row.kind=edit.kind;
+  if(edit.voucher_label)row.voucher_label=edit.voucher_label;
   if(edit.description!==oa.shortDescription(row.description))row.description=oa.shortDescription(edit.description);
-  this.setData({expenseEditor:null,items,total:oa.money(items.reduce((total,item)=>total+(oa.cents(item.amount)||0),0))});
+  const total=oa.money(items.reduce((sum,item)=>sum+(oa.cents(item.amount)||0),0));
+  if(edit.manualUploadId)return this.saveManualExpense(edit,items,total);
+  this.setData({expenseEditor:null,items,total});
+  this.showNextManualExpense();
+ },
+ async saveManualExpense(edit,items,total){
+  const id=edit.manualUploadId;
+  const current=()=>!this.closed && this.epoch===api.epoch() && !this.pending && this.data.expenseEditor?.key===edit.key &&
+   this.data.items.some(row=>row.key===edit.key && row.attachments.length===1 && row.attachments[0].id===id);
+  if(!current())return;
+  this.setData({items,total,busy:true,error:'','expenseEditor.error':''});
+  try{
+   await this.flushDraft();
+   if(!current())return;
+   await api.request('/reimbursements/uploads/'+id+'/evidence/review','POST',{});
+   if(!current())return;
+   const file=this.data.items.find(row=>row.key===edit.key).attachments[0];
+   file.evidence_status='reviewed';file.recognitionError='';file.manualEntry=false;
+   this.setData({expenseEditor:null,items:this.data.items,error:''});
+   wx.showToast({title:'已补录费用',icon:'success'});
+  }catch(error){
+   const message=error.status===409 && !this.data.draftConflict?'草稿已保存，原件暂时无法确认，请稍后重试。':error.message;
+   if(current())this.setData({'expenseEditor.error':message||'补录未完成，请重试'},()=>this.fitExpenseEditor());
+  }finally{
+   if(!this.closed && this.epoch===api.epoch()){
+    this.setData({busy:false});
+    this.showNextManualExpense();
+   }
+  }
  },
  selectReviewFile(e){
   const row=this.data.rowViews[e.currentTarget.dataset.i],file=row.files[Number(e.detail.value)];
@@ -224,7 +308,7 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
   if(row.files.length===1)return this.previewAttachment({currentTarget:{dataset:{index:row.files[0].cardIndex}}});
   this.setData({previewRowKey:row.key});
  },
- closeOriginals(){this.setData({previewRowKey:null});},
+ closeOriginals(){this.setData({previewRowKey:null});this.showNextManualExpense();},
  async deleteInvoice(e){
   const id=e.currentTarget.dataset.id;
   const file=this.data.attachmentCards.find(card=>card.id===id);
@@ -275,6 +359,7 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
   }finally{
    this.removingInvoice=false;
    if(saving && current())this.setData({busy:false});
+   this.showNextManualExpense();
   }
  },
  filterExpenses(e){this.setData({nonstandardOnly:e.currentTarget.dataset.filter==='nonstandard'});},
@@ -310,19 +395,49 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
   else wx.chooseMedia({count:9,mediaType:['image'],success});
  }});},
  async uploadAttachments(files){
-  if(this.pending || this.data.busy || this.batchEvidence)return;
+  if(this.pending || this.data.busy || this.batchEvidence || this.data.uploading || this.closed || this.ready===false)return;
   this.localFiles=this.localFiles||[];
   const valid=files.filter(f=>f.size<=100*1024*1024 && /\.(pdf|jpe?g|png)$/i.test(f.name));
   if(valid.length!==files.length){this.setData({error:'请选择 100 MB 以内的 PDF、JPG、PNG 文件'});return;}
   const existing=new Set(this.localFiles.map(f=>f.path));
   const added=valid.filter(f=>!existing.has(f.path)).map(f=>({...f,localKey:oa.uuid()}));
   if(!this.data.batchId && (this.data.items[0]?.attachments.length||0)+added.length>10){this.setData({error:'每项费用最多10份附件，请新增费用后上传'});return;}
-  const total=this.data.attachmentCards?.filter(f=>f.id).reduce((n,f)=>n+(f.size||0),0)||0;
-  if(total+added.reduce((n,f)=>n+f.size,0)>200*1024*1024){this.setData({error:'附件累计不能超过 200 MB'});return;}
-  this.localFiles.push(...added);this.refreshAttachments();this.batchEvidence=true;const epoch=api.epoch();
-  try{for(const file of added){if(this.closed || epoch!==api.epoch())break;file.uploading=true;this.refreshAttachments();let i=this.data.items.findIndex(r=>r.failed.some(f=>f.path===file.path));if(i<0 && !this.data.batchId)i=0;if(i<0)i=this.data.items.findIndex(r=>!r.amount && !r.description && !r.attachments.length && !r.failed.length);if(i<0){this.add();i=this.data.items.length-1;}
-   const uploaded=await this.upload(i,file);file.uploading=false;if(uploaded){file.uploadedId=uploaded.id;uploaded.path=file.path;if(this.data.batchId){uploaded.evidence_status='queued';this.recognizeEvidence(uploaded);}}else file.error='上传失败，请重试';this.refreshAttachments();
-  }}finally{this.batchEvidence=false;if(!this.closed && epoch===api.epoch())this.refreshAttachments();}
+  if(!added.length && valid.length && this.data.batchId){this.setData({error:'文件已在当前草稿中，请在原件处核对或重试'});return;}
+  const originals=this.data.attachmentCards.filter(f=>f.id);
+  if(this.data.batchId){
+   const slots=this.data.items.filter(row=>!row.amount && !row.description && !row.attachments.length && !row.failed.length).length;
+   const needed=added.filter(file=>!this.data.items.some(row=>row.failed.some(f=>f.path===file.path))).length;
+   if(this.data.items.length+needed-slots>maxBatchExpenses){this.setData({error:batchLimitMessage});return;}
+   if(originals.length+added.length>oa.maxBatchFiles){this.setData({error:'每份草稿最多 '+oa.maxBatchFiles+' 份原件，请拆单处理'});return;}
+  }
+  const total=originals.reduce((n,f)=>n+(f.size||0),0)+added.reduce((n,f)=>n+f.size,0);
+  if(total>(this.data.batchId?1073741824:200*1024*1024)){this.setData({error:'附件累计不能超过 '+(this.data.batchId?'1 GB':'200 MB')});return;}
+  this.localFiles.push(...added);
+  this.batchEvidence=true;
+  const epoch=api.epoch();
+  try{
+   for(const file of added){
+    if(this.closed || epoch!==api.epoch())break;
+    file.uploading=true;
+    this.refreshAttachments();
+    let i=this.data.items.findIndex(row=>row.failed.some(f=>f.path===file.path));
+    if(i<0 && !this.data.batchId)i=0;
+    if(i<0)i=this.data.items.findIndex(row=>!row.amount && !row.description && !row.attachments.length && !row.failed.length);
+    if(i<0){i=this.data.items.length;this.add();if(!this.data.items[i])break;}
+    const uploaded=await this.upload(i,file);
+    if(this.closed || epoch!==api.epoch())break;
+    file.uploading=false;
+    if(uploaded){
+     file.uploadedId=uploaded.id;
+     uploaded.path=file.path;
+     if(this.data.batchId){uploaded.evidence_status='queued';this.recognizeEvidence(uploaded);}
+    }else file.error=this.data.error||'上传失败，请重试';
+    this.refreshAttachments();
+   }
+  }finally{
+   this.batchEvidence=false;
+   if(!this.closed && epoch===api.epoch()){this.refreshAttachments();this.showNextManualExpense();}
+  }
  },
  async previewAttachment(e){
   const {index,key,action}=e.currentTarget.dataset;
@@ -350,6 +465,8 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
  async recognizeEvidence(file,retry=false){
   if(file.evidencePolling)return;file.evidencePolling=true;const epoch=api.epoch();
   const active=()=>!this.closed && epoch===api.epoch() && !this.pending && this.data.items.some(r=>r.attachments.includes(file));
+  const appended=this.data.batchId && this.localFiles?.some(local=>local.uploadedId===file.id);
+  if(retry){file.manualEntry=false;this.manualOffers?.delete(file.id);}
   try{
    const url='/reimbursements/uploads/'+file.id+'/evidence';
    const reuseStationResult=file.from_invoice_station && !retry;
@@ -359,19 +476,43 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
    if(!active())return;file.evidence_status=state.status;file.evidence_result=state.result;file.recognitionError=state.status==='failed'?'识别失败，请重试或手工补录':'';
    file.evidenceLoaded=true;if(reuseStationResult || state.status==='reviewed'){this.refreshAttachments();return;}
    if(this.data.items.some(r=>r.attachments.includes(file) && !r.evidence_source && (r.amount || r.description))){file.recognitionError='此附件已有手工费用，请核对识别结果后手工补录';this.refreshAttachments();return;}
-   for(const candidate of state.result?.items||[]){if(!candidate.amount)continue;if(this.data.items.some(r=>r.evidence_source?.upload_id===file.id && r.evidence_source?.candidate_id===candidate.id))continue;
+   for(const candidate of state.result?.items||[]){
+    if(!oa.cents(candidate.amount)||!candidate.description?.trim())continue;
+    if(this.data.items.some(r=>r.evidence_source?.upload_id===file.id && r.evidence_source?.candidate_id===candidate.id))continue;
     if(candidate.number && this.data.items.some(r=>r.description.includes(candidate.number))){file.recognitionError='发现疑似重复凭证，请核对后手工处理';continue;}
     let row=this.data.items.find(r=>r.attachments.includes(file) && !r.amount && !r.description && !r.evidence_source);
-    if(!row){if(this.data.items.length>=50){file.recognitionError='费用超过 50 项，剩余凭证需拆单处理';break;}row=emptyItem();row.attachments=[file];this.data.items.push(row);}
+    if(!row){
+     if(this.data.items.length+(this.data.pendingUploads?.length||0)>=maxBatchExpenses){file.recognitionError=batchLimitMessage;break;}
+     row=emptyItem();row.attachments=[file];this.data.items.push(row);
+    }
     Object.assign(row,metadata(candidate));row.amount=candidate.amount;row.invoice_date=candidate.invoice_date||'';row.description=(candidate.description+'\n来源：'+file.name+'，第 '+candidate.page+' 页 '+(candidate.region||'')).slice(0,500);row.evidence_source={upload_id:file.id,candidate_id:candidate.id};
    }
-   this.setData({items:this.data.items,total:oa.money(this.data.items.reduce((n,r)=>n+(oa.cents(r.amount)||0),0))});this.refreshAttachments();
-  }catch(error){if(active()){file.recognitionError=error.message;file.evidence_status='failed';this.refreshAttachments();}}finally{file.evidencePolling=false;file.evidenceLoaded=true;}
+   this.setData({items:this.data.items,total:oa.money(this.data.items.reduce((n,r)=>n+(oa.cents(r.amount)||0),0))});
+  }catch(error){
+   if(active()){file.recognitionError='识别未完成，请手动补录或重试';file.evidence_status='failed';this.refreshAttachments();}
+  }finally{
+   file.evidencePolling=false;file.evidenceLoaded=true;
+   if(appended && active() && file.evidence_status!=='reviewed')this.offerManualExpense(file);
+  }
+ },
+ offerManualExpense(file){
+  const row=this.data.items.find(item=>item.attachments.includes(file));
+  if(!row || row.attachments.length!==1 || row.amount || row.description || row.evidence_source)return;
+  const issues=file.evidence_result?.issues||[];
+  if(file.recognitionError?.includes('重复凭证') || issues.some(issue=>/已有相同文件|重复凭证/.test(issue.message)))return;
+  file.manualEntry=true;
+  if(this.data.expenseEditor?.key===row.key){
+   this.setData({'expenseEditor.manualUploadId':file.id});
+  }else{
+   this.manualOffers=this.manualOffers||new Set();
+   this.manualOffers.add(file.id);
+  }
+  this.refreshAttachments();this.showNextManualExpense();
  },
  retryEvidence(e){const card=this.data.attachmentCards[Number(e.currentTarget.dataset.index)];if(!card?.id){const local=this.localFiles?.find(f=>f.localKey===card?.key);if(local){this.localFiles=this.localFiles.filter(f=>f!==local);this.uploadAttachments([local]);}return;}const file=this.data.items.flatMap(r=>r.attachments).find(f=>f.id===card.id);if(file)this.recognizeEvidence(file,true);},
  associateEvidence(e){
   const card=this.data.attachmentCards[Number(e.currentTarget.dataset.index)];
-  if(!card?.id||this.pending)return;
+  if(!card?.id||this.pending||this.data.busy)return;
   const targets=this.data.items.filter(row=>row.attachments.length<10&&!row.attachments.some(file=>file.id===card.id)&&oa.cents(row.amount)&&row.description);
   if(!targets.length){this.setData({error:'请先填写另一项费用，再关联此补充凭证'});return;}
   const sourceKey=e.currentTarget.dataset.source;
@@ -406,14 +547,15 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
      row.attachments=row.attachments.filter(file=>file.id!==id);
      if(row.evidence_source?.upload_id===id)delete row.evidence_source;
     }
-    file.evidence_status='reviewed';file.recognitionError='';target.attachments.push(file);
+    file.evidence_status='reviewed';file.recognitionError='';file.manualEntry=false;target.attachments.push(file);
     this.setData({expenseEditor:null,items,total:oa.money(items.reduce((sum,row)=>sum+(oa.cents(row.amount)||0),0))});
+    this.showNextManualExpense();
    }catch(error){if(active())this.setData({error:error.message});}
   }});
  },
  resolveEvidence(e){const card=this.data.attachmentCards[Number(e.currentTarget.dataset.index)];if(!card?.id)return;
   if(this.data.batchId && this.data.items.some(row=>row.attachments.some(f=>f.id===card.id)&&(!oa.cents(row.amount)||!row.description.trim()))){this.setData({error:'请先填写此原件对应的金额和费用说明'});return;}
-  wx.showModal({title:'手工核对完成',content:'请确认此附件的所有费用已手工补录，或已作为现有费用的补充凭证。金额不会自动增加。',success:async r=>{if(!r.confirm)return;try{await this.flushDraft();await api.request('/reimbursements/uploads/'+card.id+'/evidence/review','POST',{});for(const row of this.data.items)for(const f of row.attachments)if(f.id===card.id){f.recognitionError='';f.evidence_status='reviewed';}this.setData({items:this.data.items,error:''});}catch(error){this.setData({error:error.message});}}});},
+  wx.showModal({title:'手工核对完成',content:'请确认此附件的所有费用已手工补录，或已作为现有费用的补充凭证。金额不会自动增加。',success:async r=>{if(!r.confirm)return;try{await this.flushDraft();await api.request('/reimbursements/uploads/'+card.id+'/evidence/review','POST',{});for(const row of this.data.items)for(const f of row.attachments)if(f.id===card.id){f.recognitionError='';f.evidence_status='reviewed';f.manualEntry=false;}this.setData({items:this.data.items,error:''});}catch(error){this.setData({error:error.message});}}});},
  choose(e){if(this.pending || this.data.uploading)return;const i=Number(e.currentTarget.dataset.i);wx.showActionSheet({itemList:['拍照或相册','聊天中的 PDF 文件','聊天中的图片'],success:r=>{if(r.tapIndex===0)wx.chooseMedia({count:1,mediaType:['image'],success:r=>{const f=r.tempFiles[0];this.upload(i,{path:f.tempFilePath,name:f.tempFilePath.split('/').pop(),size:f.size});}});else wx.chooseMessageFile({count:1,...(r.tapIndex===1?{type:'file',extension:['pdf']}:{type:'image'}),success:r=>this.upload(i,r.tempFiles[0])});}});},
  async upload(i,file){
   if(this.ready===false || this.data.uploading || this.data.busy || this.pending)return;
@@ -422,17 +564,23 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
   const retry=row.failed.some(f=>f.path===file.path);
   if(!retry && !this.data.batchId && row.attachments.length>=10){this.setData({error:'每项费用最多10份附件'});return;}
   if(this.data.batchId && !retry && (row.attachments.length || row.failed.length)){
-   if(this.data.items.length>=50){this.setData({error:'每张发票独立一项费用，最多添加 50 项。'});return;}
+   if(this.data.items.length>=maxBatchExpenses){this.setData({error:batchLimitMessage});return;}
    row=emptyItem();this.data.items.push(row);
   }
-  try{await this.flushDraft();}catch(e){this.setData({error:e.message});return;}const started=Date.now();this.setData({items:this.data.items,uploading:true,error:''});
+  try{await this.flushDraft();}catch(e){
+   if(this.closed || epoch!==api.epoch() || !this.data.items.includes(row))return;
+   if(this.data.batchId && this.batchEvidence && !retry)row.failed.push(file);
+   this.setData({items:this.data.items,error:e.message});return;
+  }
+  if(this.closed || epoch!==api.epoch() || !this.data.items.includes(row))return;
+  const started=Date.now();this.setData({items:this.data.items,uploading:true,error:''});
   try{if(!file.draftContext && (this.draftRevision || this.batchEvidence || /\.pdf$/i.test(file.name)))file.draftContext={id:this.draftId,revision:this.draftRevision,operation:oa.uuid(),item:this.data.items.indexOf(row),payload:this.draftPayload()};const result=await api.upload('/reimbursements/uploads',file.path,file.draftContext?{draft_context:JSON.stringify(file.draftContext)}:{});if(this.closed || epoch!==api.epoch() || !this.data.items.includes(row))return;if(result.draft){this.draftRevision=result.draft.revision;this.savedPayload=null;this.saveRequest=null;}
    console.info('reimbursement.upload_timing',{total_ms:Date.now()-started,...result.timing});
    row.attachments.push(result.file);row.failed=row.failed.filter(f=>f.path!==file.path);this.setData({items:this.data.items});
-   if(this.data.batchId && !this.batchEvidence && this.localFiles?.some(f=>f.path===file.path)){const local=this.localFiles.find(f=>f.path===file.path);local.uploadedId=result.file.id;this.recognizeEvidence(result.file);}else if(this.data.batchId && !this.batchEvidence && result.file.mime==='application/pdf')this.recognizeFile(result.file);
+   if(this.data.batchId && !this.batchEvidence && this.localFiles?.some(f=>f.path===file.path)){const local=this.localFiles.find(f=>f.path===file.path);local.uploadedId=result.file.id;result.file.path=file.path;result.file.evidence_status='queued';this.recognizeEvidence(result.file);}else if(this.data.batchId && !this.batchEvidence && result.file.mime==='application/pdf')this.recognizeFile(result.file);
    return result.file;
   }catch(e){if(this.closed || epoch!==api.epoch() || !this.data.items.includes(row))return;if(!row.failed.some(f=>f.path===file.path))row.failed.push(file);this.setData({items:this.data.items,error:e.message});}
-  finally{if(!this.closed && epoch===api.epoch()){this.setData({uploading:false});this.scheduleDraft();}}
+  finally{if(!this.closed && epoch===api.epoch()){this.setData({uploading:false});this.scheduleDraft();this.showNextManualExpense();}}
  },
  async recognizeFile(file){if(file.recognizing || this.pending || this.data.busy)return;const epoch=api.epoch();file.recognizing=true;file.recognitionError='';this.setData({items:this.data.items});try{const result=await api.request('/reimbursements/uploads/'+file.id+'/recognize','POST',{});if(this.closed || epoch!==api.epoch() || this.pending || this.data.busy || !this.data.items.some(r=>r.attachments.includes(file)))return;file.recognition=result;if(!Object.values(result.fields||{}).some(value=>value!==null && value!==undefined))file.recognitionError='未识别出可填写信息，请手动填写或重新识别。';this.invoiceReviews=(this.invoiceReviews||Promise.resolve()).then(()=>{const i=this.data.items.findIndex(row=>row.attachments.includes(file));if(this.closed || epoch!==api.epoch() || this.pending || this.data.busy || i<0)return;return this.applyInvoice({currentTarget:{dataset:{i,j:this.data.items[i].attachments.indexOf(file)}}});});file.recognitionLines=[['发票号码',result.fields.invoice_number],['发票代码',result.fields.invoice_code],['开票日期',result.fields.invoice_date],['购买方',result.fields.buyer],['销售方',result.fields.seller],['价税合计',result.fields.total_cents?oa.money(result.fields.total_cents)+' 元':null]].filter(p=>p[1]).map(p=>p[0]+'：'+p[1]);}catch(e){if(!this.closed && epoch===api.epoch() && !this.pending)file.recognitionError=e.message;}finally{if(!this.closed && epoch===api.epoch()){file.recognizing=false;this.setData({items:this.data.items});}}},
  recognize(e){const {i,j}=e.currentTarget.dataset;this.recognizeFile(this.data.items[i].attachments[j]);},
@@ -463,6 +611,6 @@ Page({data:{categoryLabels:oa.categoryLabels,expenseEditor:null,nonstandardOnly:
   }
   this.cancelInvoiceReview();
  },
- retry(e){const {i,j}=e.currentTarget.dataset;this.upload(i,this.data.items[i].failed[j]);},removeFile(e){if(this.pending || this.data.uploading)return;const {i,j,failed}=e.currentTarget.dataset,items=this.data.items;const removed=items[i][failed?'failed':'attachments'].splice(j,1)[0];if(items[i].evidence_source?.upload_id===removed?.id)delete items[i].evidence_source;this.setData({items});},
+ retry(e){const {i,j}=e.currentTarget.dataset;this.upload(i,this.data.items[i].failed[j]);},removeFile(e){if(this.pending || this.data.uploading || this.data.busy)return;const {i,j,failed}=e.currentTarget.dataset,items=this.data.items;const removed=items[i][failed?'failed':'attachments'].splice(j,1)[0];if(items[i].evidence_source?.upload_id===removed?.id)delete items[i].evidence_source;this.setData({items});},
  async submit(){if(this.batchEvidence || this.data.attachmentCards?.some(f=>f.red || ['queued','processing'].includes(f.state))){this.setData({error:'请等待识别完成，并处理红点附件后提交'});return;}if(this.epoch!==undefined && this.epoch!==api.epoch())return;if(this.ready===false || this.data.busy || this.data.uploading || !this.allowed)return;const d=this.data;const error=this.pending?'':submissionError(d);if(error){this.setData({error});return;}const epoch=api.epoch();this.setData({busy:true,error:''});try{if(!this.pending){await this.flushDraft();let subscribed=false;if(this.template){subscribed=await new Promise(resolve=>wx.requestSubscribeMessage({tmplIds:[this.template],success:r=>resolve(r[this.template]==='accept'),fail:()=>resolve(false)}));}if(this.closed || epoch!==api.epoch())return;this.pending={submission_key:this.key,...(this.data.batchId?{batch_review_confirmed:true}:{manual_submission:true}),...(this.draftRevision?{draft_id:this.draftId,draft_revision:this.draftRevision}:{}),title:d.title.trim(),note:d.note.trim(),type:d.types[d.typeIndex],items:d.items.map(i=>({description:i.description.trim(),amount:i.amount,...metadata(i),invoice_date:i.invoice_date||null,attachments:i.attachments.map(a=>a.id),...(i.evidence_source?{evidence_source:i.evidence_source}:{})})),cc:d.cc.map(Number),wechat_subscribed:subscribed,...(this.previous?{reimbursement_id:this.previous.reimbursement_id,expected_version:this.previous.number}:{})};}const result=await api.request('/reimbursements','POST',this.pending);if(this.closed || epoch!==api.epoch())return;this.ready=false;clearTimeout(this.draftTimer);wx.redirectTo({url:'/pages/reimbursements/detail?id='+result.record.id});}catch(e){if(this.closed || epoch!==api.epoch())return;if(e.status>=400 && e.status<500){this.pending=null;this.key=oa.uuid();}this.setData({error:e.message+(this.pending?'；再次提交将重试同一申请，填写内容暂时锁定。':'')});}finally{if(!this.closed && epoch===api.epoch())this.setData({busy:false});}}
 });
