@@ -276,6 +276,43 @@ class InvoiceStationTest extends TestCase
         $this->getJson(self::BASE.'?month=2026-13')->assertUnprocessable();
     }
 
+    public function test_500_originals_can_be_selected_saved_and_submitted_together_after_grouped_uploads(): void
+    {
+        $this->freezeTime();
+        $files = collect(range(1, 500))->map(fn (int $i): array => [
+            'id' => (string) Str::uuid(), 'name' => $i.'.pdf', 'mime' => 'application/pdf',
+            'size' => strlen(self::PDF.$i),
+        ]);
+        foreach ($files->chunk(50) as $group) {
+            $this->postJson(self::BASE.'/uploads/reserve', ['files' => $group->values()->all()])->assertOk();
+            foreach ($group as $file) {
+                Storage::disk('local')->put('invoice-station/'.$this->owner->id.'/'.$file['id'].'.upload', self::PDF.pathinfo($file['name'], PATHINFO_FILENAME));
+            }
+            foreach ($group->chunk(10) as $chunk) {
+                $this->postJson(self::BASE.'/uploads/confirm', ['files' => $chunk->pluck('id')->all()])
+                    ->assertOk()->assertJsonCount(10, 'files')->assertJsonMissing(['confirmed' => false]);
+            }
+        }
+        $ids = $files->pluck('id')->all();
+        foreach (InvoiceStationItem::whereKey($ids)->get() as $item) {
+            $this->station->recordRecognition($item, $this->recognitionResult($item->original_name));
+        }
+        $this->postJson(self::BASE.'/drafts', ['item_ids' => [...$ids, (string) Str::uuid()]])
+            ->assertUnprocessable()->assertJsonValidationErrors('item_ids');
+        $this->assertDatabaseCount('reimbursement_drafts', 0);
+        $this->assertSame(500, InvoiceStationItem::where('reimbursement_status', 'available')->count());
+
+        $id = $this->postJson(self::BASE.'/drafts', ['item_ids' => $ids])
+            ->assertCreated()->assertJsonCount(500, 'draft.payload.items')->json('draft_id');
+        $draft = ReimbursementDraft::findOrFail($id);
+        $this->assertDatabaseCount('reimbursement_drafts', 1);
+        $this->assertSame(500, ReimbursementUpload::where('draft_id', $id)->count());
+        $this->putJson('/reimbursements/drafts/'.$id, ['revision' => 1, 'payload' => [...$draft->payload, 'note' => '出差']])->assertOk();
+        $this->postJson('/reimbursements', $this->submission($draft->refresh()))
+            ->assertCreated()->assertJsonCount(500, 'record.items')->assertJsonPath('record.total_cents', 625000);
+        $this->assertSame(500, InvoiceStationItem::whereKey($ids)->where('reimbursement_status', 'submitted')->count());
+    }
+
     public function test_failed_and_attention_corrections_validation_optimistic_lock_and_retry(): void
     {
         $item = $this->original();

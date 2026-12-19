@@ -96,8 +96,9 @@ class InvoiceStationController extends Controller
     {
         $this->station->authorize($request->user());
         $data = $request->validate([
-            'item_ids' => ['required', 'array', 'list', 'min:1', 'max:100'], 'item_ids.*' => ['required', 'uuid', 'distinct:ignore_case'],
-        ]);
+            'item_ids' => ['required', 'array', 'list', 'min:1', 'max:'.config('reimbursements.max_batch_files')],
+            'item_ids.*' => ['required', 'uuid', 'distinct:ignore_case'],
+        ], ['item_ids.max' => '每单最多选择 :max 份发票。']);
         $draft = $this->station->createDraft($request->user(), $data['item_ids']);
 
         return response()->json(['draft_id' => $draft->id, 'draft' => $drafts->present($draft),

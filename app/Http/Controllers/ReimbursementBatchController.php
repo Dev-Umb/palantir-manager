@@ -39,7 +39,7 @@ class ReimbursementBatchController extends Controller
     public function store(Request $request): JsonResponse
     {
         $this->access($request);
-        $data = $request->validate(['id' => ['required', 'uuid'], ...($request->has('files') ? $this->groupRules(300) : [])]);
+        $data = $request->validate(['id' => ['required', 'uuid'], ...($request->has('files') ? $this->groupRules(config('reimbursements.max_batch_files')) : [])]);
         $batch = ReimbursementBatch::firstOrCreate(['id' => $data['id']], ['user_id' => $request->user()->id]);
         $this->service->authorize($request->user(), $batch);
 
@@ -136,7 +136,10 @@ class ReimbursementBatchController extends Controller
     public function start(Request $request, ReimbursementBatch $batch): JsonResponse
     {
         $this->access($request, $batch);
-        $data = $request->validate(['files' => ['required', 'array', 'min:1', 'max:300'], 'files.*' => ['uuid', 'distinct'], 'draft_notice' => ['sometimes', 'boolean']]);
+        $data = $request->validate([
+            'files' => ['required', 'array', 'min:1', 'max:'.config('reimbursements.max_batch_files')],
+            'files.*' => ['uuid', 'distinct'], 'draft_notice' => ['sometimes', 'boolean'],
+        ]);
         $this->service->start($batch, $data['files'], $request->boolean('draft_notice'));
 
         return response()->json(['batch' => $this->service->present($batch->refresh())]);

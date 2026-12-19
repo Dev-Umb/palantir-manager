@@ -40,7 +40,7 @@ class InvoiceStationService
     public function createDraft(User $owner, array $ids): ReimbursementDraft
     {
         $this->authorize($owner);
-        abort_unless(count($ids) >= 1 && count($ids) <= 100, 422);
+        abort_unless(count($ids) >= 1 && count($ids) <= config('reimbursements.max_batch_files'), 422);
 
         return $this->drafts->createDraft($owner, $ids);
     }

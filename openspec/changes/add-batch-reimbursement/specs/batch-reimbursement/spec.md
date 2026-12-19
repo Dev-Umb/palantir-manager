@@ -1,6 +1,9 @@
 ## ADDED Requirements
 ### Requirement: Owner scoped direct upload
-The system SHALL accept up to 300 PDF or JPG/PNG files per batch, 20 MiB per file and 1 GiB per batch through short-lived private TOS upload authorization, without persistent application-server file storage.
+The system SHALL accept up to 500 PDF or JPG/PNG files per batch, subject to the configured per-file limit and 1 GiB per batch through short-lived private TOS upload authorization, without persistent application-server file storage.
+#### Scenario: Cumulative batch capacity
+- **WHEN** the owner adds files in multiple selections or resumes an upload
+- **THEN** the same batch can reserve and start with 500 distinct originals, existing reservations count once and a 501st file is rejected without losing previous selections
 #### Scenario: Retry and ownership
 - **WHEN** an owner retries upload confirmation
 - **THEN** the same file is retained exactly once and another user cannot access it

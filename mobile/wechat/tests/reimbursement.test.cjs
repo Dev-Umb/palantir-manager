@@ -8,7 +8,7 @@ function attachments(api,wx){
 }
 function load(name,api,wx={}){let p;vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../pages/reimbursements/'+name+'.js'),'utf8'),{setTimeout,clearTimeout,console,Page:d=>p=d,require:n=>n.endsWith('/api')?api:n==='./common'?common(api):n.endsWith('/attachments')?attachments(api,wx):{unload(){},attach(){},requireLogin:()=>true,run(page,action){page.loaded=action().then(data=>page.setData(data));return page.loaded;}},wx});p.data=JSON.parse(JSON.stringify(p.data));p.setData=(changes,callback)=>{
  for(const [key,value] of Object.entries(changes)){
-  const parts=key.split('.');let target=p.data;
+  const parts=key.replace(/\[(\d+)\]/g,'.$1').split('.');let target=p.data;
   for(const part of parts.slice(0,-1))target=target[part];
   target[parts.at(-1)]=value;
  }
@@ -248,6 +248,71 @@ test('batch draft groups expenses, shortens displayed notes and reuses completed
  p.editExpense({currentTarget:{dataset:{i:0}}});p.data.expenseEditor.amount='101.00';p.saveExpense();assert.equal(p.data.expenseGroups.reduce((s,g)=>s+g.cents,0),440100);assert.equal(calls.length,0);
  p.closed=true;clearTimeout(p.draftTimer);
 });
+test('500 originals open, save and retry as one complete draft within the page update budget',async()=>{
+ const items=Array.from({length:500},(_,i)=>{
+  const id='00000000-0000-4000-8000-'+String(i).padStart(12,'0');
+  const invoice=i%5===0,number='2026121900000000'+String(i).padStart(4,'0');
+  const name=invoice?'电子普通发票_铁路电子客票_'+number+'.pdf':'微信支付凭证_市内出行_订单号_'+number+'.jpg';
+  const source={id:'1-1',page:1,region:'整页',category:'交通费',type:'差旅交通',kind:invoice?'invoice':'payment',
+   voucher_label:invoice?'电子发票':'微信支付',description:invoice?'铁路电子客票':'市内出行',amount:'12.34',number,
+   invoice_date:invoice?'2026-12-19':null,payment_date:invoice?null:'2026-12-19',warnings:[]};
+  const attachment={id,name,mime:invoice?'application/pdf':'image/jpeg',size:102400,evidence_status:'completed',
+   url:'/reimbursements/drafts/aaaa0000-0000-4000-8000-000000000000/files/'+id,
+   evidence_result:{tier:'vision',status:'completed',items:[source],issues:[],pages:1,done_pages:[1]}};
+  return {category:source.category,voucher_label:source.voucher_label,kind:source.kind,description:source.description+'\n来源：'+name,
+   amount:source.amount,invoice_date:source.invoice_date,payment_date:source.payment_date,attachments:[attachment],
+   evidence_source:{upload_id:id,candidate_id:source.id}};
+ });
+ const draft={id:'draft',batch_id:'batch',revision:1,payload:{title:'交通报销',note:'出差',type:'差旅交通',cc:[],items}};
+ const saves=[],submissions=[],redirects=[],sizes=[];
+ const api={epoch:()=>1,onClear:()=>()=>{},request:async(url,method,payload)=>{
+  if(url.endsWith('/options'))return {types:['差旅交通'],capabilities:{submit:true},users:[]};
+  if(url==='/reimbursements/drafts/draft'){
+   if(method==='PUT'){saves.push(payload);return {draft:{revision:2}};}
+   return {draft};
+  }
+  assert.equal(url,'/reimbursements');
+  submissions.push(JSON.parse(JSON.stringify(payload)));
+  if(submissions.length===1)throw Error('timeout');
+  return {record:{id:99}};
+ }};
+ const p=load('form',api,{redirectTo:o=>redirects.push(o.url)});
+ const setData=p.setData;
+ p.setData=(patch,callback)=>{sizes.push(Buffer.byteLength(JSON.stringify(patch)));setData(patch,callback);};
+ p.onLoad({draft:'draft'});await p.loaded;
+ assert.equal(p.data.total,'6170.00');assert.equal(p.data.expenseGroups[0].fileCount,500);
+ assert.equal(p.data.attachmentCards.length,500);assert.equal(p.data.nonstandardRows.length,400);
+ assert.equal(p.data.rowViews[499].files[0].id,items[499].attachments[0].id);
+ p.editExpense({currentTarget:{dataset:{i:499}}});p.data.expenseEditor.amount='12.35';p.saveExpense();
+ assert.equal(p.data.expenseGroups[0].total,'6170.01');assert.equal(p.data.total,'6170.01');
+ await p.submit();assert.match(p.data.error,/同一申请/);await p.submit();
+ assert.equal(saves.length,1);assert.equal(saves[0].payload.items.length,500);
+ assert.equal(submissions.length,2);assert.deepEqual(submissions[0],submissions[1]);
+ assert.deepEqual(submissions[0].items.map(row=>row.attachments),items.map(row=>[row.attachments[0].id]));
+ assert.equal(submissions[0].draft_revision,2);assert.equal(submissions[0].items[499].amount,'12.35');
+ assert.deepEqual(redirects,['/pages/reimbursements/detail?id=99']);
+ assert.ok(Math.max(...sizes)<1024*1024,'setData sizes: '+sizes.join(','));
+});
+
+test('large review lists retain the right originals and clear stale rows after removal',async()=>{
+ const items=Array.from({length:500},(_,i)=>({
+  description:'',amount:'',attachments:[{id:'file-'+i,name:'出差凭证'.repeat(25)+i+'.jpg',
+   evidence_status:'attention',evidence_result:{items:[],issues:[{page:1,message:'识别失败，原件已保留，请核对后补录费用。'}]}}]
+ }));
+ const draft={id:'draft',batch_id:'batch',revision:1,payload:{title:'待核对',note:'',type:'其他',cc:[],items}};
+ const p=load('form',{onClear:()=>()=>{},epoch:()=>1,request:async url=>url.endsWith('/options')?
+  {types:['其他'],capabilities:{submit:true},users:[]}:{draft}});
+ const setData=p.setData;
+ p.setData=(patch,callback)=>{assert.ok(Buffer.byteLength(JSON.stringify(patch))<1024*1024);setData(patch,callback);};
+ p.onLoad({draft:'draft'});await p.loaded;
+ assert.equal(p.data.reviewRows.length,500);assert.equal(p.data.reviewRows[499].selected.id,'file-499');
+ p.remove({currentTarget:{dataset:{i:1}}});clearTimeout(p.draftTimer);
+ for(const key of ['items','attachmentCards','rowViews','reviewRows'])assert.equal(p.data[key].length,499,key);
+ assert.equal(p.data.reviewRows[1].selected.id,'file-2');
+ assert.equal(p.data.reviewRows[498].selected.cardIndex,498);
+ assert.equal(p.data.attachmentCards[498].id,'file-499');assert.equal(p.data.reviewComplete,false);
+});
+
 test('manual PDF upload does not call recognition or replace entered description and amount',async()=>{
  let ai=0;const p=load('form',{onClear(){},epoch:()=>1,upload:async()=>({file:{id:'pdf',name:'票.pdf',mime:'application/pdf'}})});
  p.recognizeEvidence=()=>ai++;p.recognizeFile=()=>ai++;p.data.items[0].amount='120.00';p.data.items[0].description='邮费';

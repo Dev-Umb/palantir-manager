@@ -47,7 +47,10 @@ class ReimbursementBatchService
             abort_unless($batch->status === 'uploading', 409, '批次已开始处理。');
             $existing = $this->files($batch)->get()->keyBy('id');
             $new = collect($files)->reject(fn ($data) => $existing->has($data['id']));
-            abort_if($existing->count() + $new->count() > 300 || $existing->sum('size') + $new->sum('size') > 1073741824, 422, '每批最多 300 份、累计 1 GB。');
+            $maxFiles = config('reimbursements.max_batch_files');
+            abort_if($existing->count() + $new->count() > $maxFiles
+                || $existing->sum('size') + $new->sum('size') > config('reimbursements.max_submission_bytes'),
+                422, "每批最多 {$maxFiles} 份、累计 1 GB。");
             abort_if($new->isNotEmpty() && ReimbursementBatchFile::whereKey($new->pluck('id'))->exists(), 409);
             $reserved = [];
             foreach ($files as $data) {

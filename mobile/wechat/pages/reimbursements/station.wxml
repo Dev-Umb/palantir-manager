@@ -2,7 +2,7 @@
 <scroll-view scroll-y type="list" class="scrollarea" bindscrolltolower="more">
  <view class="station">
   <view wx:if="{{pickMode}}" class="pick-prompt between">
-   <text>请勾选本次需要批量报销的发票</text>
+   <text>请选择发票，每单最多 {{maxBatchFiles}} 份</text>
    <button class="link supplement" bindtap="choose" disabled="{{busy}}">+ 补传新票</button>
   </view>
   <view wx:else class="hero panel">

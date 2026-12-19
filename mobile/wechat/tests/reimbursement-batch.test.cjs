@@ -1,20 +1,46 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 function load(api={},wx={}){let p;const module={exports:{}};const context={module,require:()=>({onClear(){}}),wx:{}};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../pages/reimbursements/common.js'),'utf8'),context);api={epoch:()=>1,...api};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../pages/reimbursements/batch.js'),'utf8'),{Page:d=>p=d,require:n=>n.endsWith('/api')?api:n==='./common'?module.exports:{redirect:url=>wx.redirectTo({url})},wx,setTimeout,clearTimeout,console});p.data=JSON.parse(JSON.stringify(p.data));p.setData=d=>{for(const[k,v]of Object.entries(d)){const parts=k.replace(/\[(\d+)\]/g,'.$1').split('.');let node=p.data;for(const part of parts.slice(0,-1))node=node[part];node[parts.at(-1)]=v;}};p.epoch=1;p.requests=new Set();return p;}
-test('batch accepts PDF and images but limits count and size without dropping prior selections',()=>{const p=load();p.addFiles([{name:'票.pdf',path:'1',size:20},{name:'a.jpg',path:'2',size:30},{name:'bad.zip',path:'3',size:40}]);assert.equal(p.data.local.length,2);assert.match(p.data.error,/PDF/);p.addFiles(Array.from({length:300},(_,i)=>({name:i+'.pdf',path:'n'+i,size:1})));assert.equal(p.data.local.length,300);p.addFiles([{name:'big.pdf',path:'big',size:104857601}]);assert.equal(p.data.local.length,300);});
-test('300 mixed reservations, five transfers, two large reads, failed files block handoff',async()=>{
+test('five chat selections fill one 500-file batch and a 501st file leaves the selection intact',()=>{
+ let picker;
+ const p=load({},{showActionSheet:o=>o.success({tapIndex:0}),chooseMessageFile:o=>picker=o});
+ assert.equal(p.data.maxBatchFiles,500);
+ const wxml=fs.readFileSync(path.join(__dirname,'../pages/reimbursements/batch.wxml'),'utf8');
+ assert.match(wxml,/单批上限 \{\{maxBatchFiles\}\} 份/);
+ assert.match(wxml,/每次最多选 100 份，可分次添加/);
+ for(let selection=0;selection<5;selection++){
+  p.choose();
+  assert.equal(picker.count,100);
+  picker.success({tempFiles:Array.from({length:100},(_,i)=>({name:i+'.pdf',path:selection+'/'+i,size:1}))});
+  assert.equal(p.data.count,100*(selection+1));assert.equal(p.data.error,'');
+ }
+ const selected=p.data.local.map(file=>file.id);
+ p.addFiles([{name:'额外凭证.jpg',path:'extra',size:1}]);
+ assert.match(p.data.error,/最多 500 份/);assert.deepEqual(p.data.local.map(file=>file.id),selected);
+ assert.equal(p.data.totalBytes,500);
+});
+test('batch accepts PDF and images up to one GiB without dropping prior selections',()=>{
+ const p=load(),mib=1024*1024;
+ p.addFiles([{name:'票.pdf',path:'1',size:20*mib},{name:'a.jpg',path:'2',size:4*mib},{name:'bad.zip',path:'3',size:40}]);
+ assert.equal(p.data.local.length,2);assert.match(p.data.error,/PDF/);
+ p.addFiles(Array.from({length:10},(_,i)=>({name:i+'.pdf',path:'n'+i,size:100*mib})));
+ assert.equal(p.data.totalBytes,1024*mib);assert.equal(p.data.error,'');
+ p.addFiles([{name:'extra.png',path:'extra',size:1}]);
+ assert.equal(p.data.count,12);assert.equal(p.data.totalBytes,1024*mib);assert.match(p.data.error,/累计 1 GB/);
+});
+test('500 mixed reservations, five transfers, two large reads, failed files block handoff',async()=>{
  let active=0,largeActive=0,max=0,largeMax=0,started=0,groups=0,confirmed=0,manifest;
  const p=load({request:async(url,method,payload)=>{
-  if(url.endsWith('/files/bulk')){groups++;assert.equal(payload.files.length,groups<=10?30:1);return {files:payload.files.map(f=>({file_id:f.id,url:'signed'}))};}
+  if(url.endsWith('/files/bulk')){groups++;assert.equal(payload.files.length,groups<=16?30:groups===17?20:1);return {files:payload.files.map(f=>({file_id:f.id,url:'signed'}))};}
   if(url.endsWith('/bulk-confirm')){assert.ok(payload.files.length<=10 && payload.files.length>0);confirmed+=payload.files.length;return {files:payload.files.map(id=>({file_id:id,confirmed:true}))};}
   manifest=payload.files;return {};
  }});
- p.data.local=Array.from({length:300},(_,i)=>({id:String(i),size:i%10===0?20000000:1}));
+ p.data.local=Array.from({length:500},(_,i)=>({id:String(i),size:i%10===0?20000000:1}));
  p.put=async file=>{active++;if(file.size>10000000)largeActive++;max=Math.max(max,active);largeMax=Math.max(largeMax,largeActive);
   await new Promise(r=>setTimeout(r,1));active--;if(file.size>10000000)largeActive--;if(file.id==='3')throw Error('断网');};
  p.start=async()=>started++;await p.upload();
- assert.equal(manifest.length,300);assert.equal(groups,10);assert.equal(max,5);assert.equal(largeMax,2);
- assert.equal(confirmed,299);assert.equal(started,0);assert.match(p.data.error,/未上传成功/);
- p.put=async file=>assert.equal(file.id,'3');await p.upload();assert.equal(confirmed,300);assert.equal(started,1);
+ assert.equal(manifest.length,500);assert.equal(groups,17);assert.equal(max,5);assert.equal(largeMax,2);
+ assert.equal(confirmed,499);assert.equal(started,0);assert.match(p.data.error,/未上传成功/);
+ p.put=async file=>assert.equal(file.id,'3');await p.upload();assert.equal(confirmed,500);assert.equal(started,1);
 });
 test('fully uploaded batch starts once after uploads and no work continues after account switch',async()=>{
  let epoch=1,started=0;const p=load({epoch:()=>epoch,request:async()=>({})});
@@ -65,10 +91,22 @@ test('accepts exactly 100 MiB and keeps that file when another exceeds the limit
  assert.match(p.data.error,/100 MB/);
 });
 
-test('resuming keeps the confirmed file and reuses the missing upload reservation',()=>{
- const p=load();p.data.task={files:[{id:'saved',name:'a.pdf',size:1,mime:'application/pdf',status:'uploaded'},{id:'missing',name:'b.pdf',size:2,mime:'application/pdf',status:'uploading'}]};
+test('resuming at capacity counts each remote reservation once and starts all 500 confirmed files',async()=>{
+ const files=Array.from({length:499},(_,i)=>({id:String(i),name:i+'.pdf',size:1,mime:'application/pdf',status:'uploaded'}));
+ files.push({id:'missing',name:'b.pdf',size:2,mime:'application/pdf',status:'uploading'});
+ let started;
+ const p=load({request:async(url,method,data)=>{
+  if(method==='GET')return {batch:{status:'uploading',files}};
+  started=Array.from(data.files);return {batch:{status:'processing',total:500}};
+ }});
+ p.data.task={files};
  p.addFiles([{path:'local-b',name:'b.pdf',size:2}]);
- assert.equal(p.data.local.length,1);assert.equal(p.data.local[0].id,'missing');assert.equal(p.data.totalBytes,3);
+ assert.equal(p.data.local.length,1);assert.equal(p.data.local[0].id,'missing');assert.equal(p.data.totalBytes,501);
+ assert.equal(p.data.count,500);assert.equal(p.data.completed,499);assert.equal(p.data.error,'');
+ p.addFiles([{path:'extra',name:'extra.pdf',size:1}]);assert.match(p.data.error,/最多 500 份/);
+ await assert.rejects(p.start(),/全部文件/);assert.equal(started,undefined);
+ p.data.local[0].done=true;files[499].status='uploaded';
+ await p.start();assert.deepEqual(started,files.map(file=>file.id));assert.equal(p.data.finishedCount,500);
 });
 
 test('unconfirmed upload prevents exit acknowledgement and start even after returning',async()=>{

@@ -52,7 +52,16 @@ The station SHALL validate revision, configured categories and labels, positive 
 - **THEN** manual data is cleared and new recognition queued while locked items cannot be retried or soft deleted
 
 ### Requirement: Selection and reimbursement lifecycle
-The system SHALL create a single viewed batch draft from 1 to 100 eligible originals within the configured expense and byte limits, using manual lines first and preserving original file references.
+The system SHALL create a single viewed batch draft from 1 to 500 eligible originals within the configured expense and byte limits, using manual lines first and preserving original file references.
+#### Scenario: Large selection across pages
+- **WHEN** the owner selects 500 eligible originals across pages and filters within 500 expense lines and 1 GiB
+- **THEN** the mini program keeps the complete selection and total and the owner can create, save and submit one draft with all originals
+#### Scenario: Immediate draft creation after uploads
+- **WHEN** the owner completes grouped uploads and creates a draft with eligible originals in the same minute
+- **THEN** station upload requests count toward the existing upload rate limit separately from draft creation and submission
+#### Scenario: Selection over capacity
+- **WHEN** a selection would exceed 500 originals
+- **THEN** the mini program preserves the existing selection and reports the limit, and an oversized API request is rejected without assigning any original
 #### Scenario: Draft contention
 - **WHEN** the same invoice is selected twice or referenced outside its assigned draft
 - **THEN** only the first assigned draft may use it

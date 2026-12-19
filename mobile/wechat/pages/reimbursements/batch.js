@@ -1,5 +1,5 @@
 const api=require('../../services/api'),u=require('../../utils/page'),oa=require('./common');
-Page({data:{id:'',local:[],task:null,busy:false,error:'',completed:0,totalBytes:0,expanded:false,preview:[],percent:0,handedOff:false},
+Page({data:{id:'',local:[],task:null,busy:false,error:'',completed:0,totalBytes:0,expanded:false,preview:[],percent:0,handedOff:false,maxBatchFiles:oa.maxBatchFiles},
  onLoad(q){this.closed=false;this.epoch=api.epoch();this.requests=new Set();this.release=api.onClear(()=>{this.closed=true;clearTimeout(this.progressTimer);this.keepAwake(false);clearTimeout(this.timer);this.requests.forEach(r=>r.abort());this.setData({stationEnabled:false,stationCount:0,stationAmount:"",local:[],task:null,preview:[],count:0,completed:0,failedCount:0,finishedCount:0,busy:false,expanded:false,handedOff:false,error:'登录已失效，请重新登录'});});if(!u.requireLogin())return;this.setData({id:q.id||oa.uuid()});this.loadOptions().then(()=>this.refresh()).catch(e=>this.fail(e));},
  active(){return !this.closed&&this.epoch===api.epoch();},fail(e){if(this.active())this.setData({error:e.message||'操作失败，请重试'});},
  onShow(){if(this.initialized){this.refresh();this.loadOptions().catch(e=>this.fail(e));}},onHide(){clearTimeout(this.timer);},onUnload(){this.closed=true;clearTimeout(this.progressTimer);this.keepAwake(false);clearTimeout(this.timer);this.requests.forEach(r=>r.abort());if(this.release)this.release();},
@@ -7,7 +7,23 @@ Page({data:{id:'',local:[],task:null,busy:false,error:'',completed:0,totalBytes:
  pickStation(){if(this.data.stationEnabled && !this.data.busy && !this.data.handedOff)u.navigate('/pages/reimbursements/station?mode=pick');},
  async refresh(){if(!this.active()||!this.initialized)return;try{const r=await api.request('/reimbursements/batches/'+this.data.id);if(!this.active())return;this.setData({task:r.batch});if(!this.data.busy && r.batch.status!=='uploading')this.showCompletion(r.batch);else this.refreshPreview();}catch(e){if(e.status!==404)this.fail(e);}},
  choose(){if(this.data.busy)return;wx.showActionSheet({itemList:['聊天中的 PDF 文件','聊天中的图片','相册或拍照'],success:r=>{if(r.tapIndex<2)wx.chooseMessageFile({count:100,...(r.tapIndex===0?{type:'file',extension:['pdf']}:{type:'image'}),success:r=>this.addFiles(r.tempFiles),fail:e=>{if(!/cancel/.test(e.errMsg||''))this.fail(Error('选择失败，请重试'));}});else wx.chooseMedia({count:9,mediaType:['image'],sourceType:['album','camera'],success:r=>this.addFiles(r.tempFiles.map(f=>({path:f.tempFilePath,name:f.tempFilePath.split('/').pop(),size:f.size}))),fail:e=>{if(!/cancel/.test(e.errMsg||''))this.fail(Error('选择失败，请重试'));}});}});},
- addFiles(files){if(!this.active())return;const current=this.data.local.slice(),server=(this.data.task?.files||[]).filter(f=>!current.some(l=>l.id===f.id));let size=current.reduce((s,f)=>s+f.size,0)+server.reduce((s,f)=>s+f.size,0);const errors=[];for(const f of files){const ext=(f.name||'').split('.').pop().toLowerCase();if(!['pdf','jpg','jpeg','png'].includes(ext)||!f.size||f.size>100*1024*1024){errors.push((f.name||'文件')+'：仅支持 100 MB 以内 PDF/JPG/PNG');continue;}if(current.some(x=>x.path===f.path))continue;const reserved=server.findIndex(r=>r.status==='uploading' && r.name===f.name && r.size===f.size);if(reserved>=0){const [r]=server.splice(reserved,1);current.push({...f,id:r.id,mime:r.mime,reserved:true,state:'待上传'});continue;}if(current.length+server.length>=300||size+f.size>1073741824){errors.push('每批最多 300 份、累计 1 GB');break;}current.push({...f,id:oa.uuid(),mime:ext==='pdf'?'application/pdf':ext==='png'?'image/png':'image/jpeg',state:'待上传'});size+=f.size;}this.setData({local:current,totalBytes:size,error:errors.join('；')});this.refreshPreview();},
+ addFiles(files){
+  if(!this.active())return;
+  const current=this.data.local.slice(),server=(this.data.task?.files||[]).filter(f=>!current.some(l=>l.id===f.id));
+  let size=current.reduce((s,f)=>s+f.size,0)+server.reduce((s,f)=>s+f.size,0);
+  const errors=[];
+  for(const f of files){
+   const ext=(f.name||'').split('.').pop().toLowerCase();
+   if(!['pdf','jpg','jpeg','png'].includes(ext)||!f.size||f.size>100*1024*1024){errors.push((f.name||'文件')+'：仅支持 100 MB 以内 PDF/JPG/PNG');continue;}
+   if(current.some(x=>x.path===f.path))continue;
+   const reserved=server.findIndex(r=>r.status==='uploading' && r.name===f.name && r.size===f.size);
+   if(reserved>=0){const [r]=server.splice(reserved,1);current.push({...f,id:r.id,mime:r.mime,reserved:true,state:'待上传'});continue;}
+   if(current.length+server.length>=oa.maxBatchFiles||size+f.size>1073741824){errors.push('每批最多 '+oa.maxBatchFiles+' 份、累计 1 GB');break;}
+   current.push({...f,id:oa.uuid(),mime:ext==='pdf'?'application/pdf':ext==='png'?'image/png':'image/jpeg',state:'待上传'});
+   size+=f.size;
+  }
+  this.setData({local:current,totalBytes:size,error:errors.join('；')});this.refreshPreview();
+ },
  remove(e){if(this.data.busy)return;const file=this.data.local.find(f=>f.id===e.currentTarget.dataset.id);if(file?.reserved){this.fail(Error('此文件已经开始上传，请完成本批上传后在草稿中核对。'));return;}this.setData({local:this.data.local.filter(f=>f.id!==e.currentTarget.dataset.id)});this.refreshPreview();},
  ...oa.directUpload(wx,api,setTimeout),
  progress(file){

@@ -34,9 +34,11 @@ function request(path, method = 'GET', data, inertia = false, binary = false, up
   const cookie = cookies.filter(c => c.expires > Date.now() && (pathname === c.path || pathname.startsWith(c.path.endsWith('/') ? c.path : c.path + '/'))).sort((a,b)=>b.path.length-a.path.length).map(c=>c.name+'='+c.value).join('; ');
   const quoteEdit = method === 'PATCH' && /^\/miniapp\/quotation-assistant\/sessions\/[^/]+\/fill-plan$/.test(pathname);
   const overridePatch = quoteEdit && wx.canIUse && !wx.canIUse('request.object.method.PATCH');
+  const largeBatchSubmission = method === 'POST' && pathname === '/reimbursements'
+    && data?.batch_review_confirmed === true && data.items?.length > 100;
   const send = options => {if (!uploadPath) return wx.request(options);delete options.header['Content-Type'];delete options.responseType;delete options.data;delete options.method;return wx.uploadFile({...options,filePath:uploadPath,name:'file',formData:data||{},timeout:120000});};
   return new Promise((resolve, reject) => send({
-    url: target, method: overridePatch ? 'POST' : method, data, timeout: 20000, responseType: binary ? 'arraybuffer' : 'text',
+    url: target, method: overridePatch ? 'POST' : method, data, timeout: largeBatchSubmission ? 120000 : 20000, responseType: binary ? 'arraybuffer' : 'text',
     header: { ...(overridePatch ? {'X-HTTP-Method-Override':'PATCH'} : {}), Accept: 'application/json', 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', ...(cookie ? { Cookie: cookie } : {}), ...(csrfToken ? {'X-CSRF-TOKEN': csrfToken} : {}), ...(inertia ? {'X-Inertia':'true', ...(version ? {'X-Inertia-Version':version} : {})} : {}) },
     success(response) {
       if (epoch !== generation) return reject(new Error('账号已变更，请刷新页面'));
