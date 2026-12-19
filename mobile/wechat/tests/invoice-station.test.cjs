@@ -88,6 +88,25 @@ test('prototype cards use isolated actions, status tabs and native preview for a
  assert.equal(p.data.groups.length,0);
 });
 
+test('station keeps dates and compact actions alongside long filenames without shrinking the tabs',async()=>{
+ const name='电子普通发票_'.repeat(12)+'.pdf';
+ const {p,previews}=setup([invoice('dated',{original_name:name}),invoice('undated',{occurred_on:null,uploaded_on:'2026-12-19'})]);
+ await p.onShow();
+ const [dated,undated]=p.data.groups[0].rows;
+ assert.equal(dated.date,'2026-12-15');
+ assert.equal(undated.date,'上传于 2026-12-19');
+ await p.previewItem(event('dated'));
+ assert.equal(previews[0].file.name,name);
+ const wxml=read('station.wxml'),css=read('station.wxss');
+ assert.match(wxml,/class="file-date">\{\{item.date\}\}<\/text>\s*<text class="file-name truncate">· \{\{item.name\}\}/);
+ assert.match(css,/\.file-date\{[^}]*flex-shrink:0/);
+ assert.match(css,/\.file-name\{[^}]*flex:1[^}]*min-width:0/);
+ assert.match(css,/\.card-links\{[^}]*flex-shrink:0/);
+ assert.match(wxml,/<text class="selection-count">已选 <text>\{\{selectedCount\}\}<\/text> 份/);
+ assert.match(css,/button\.cta,button\.link,button\.chip\{width:auto!important;margin:0!important\}/);
+ assert.match(css,/\.station-tab\{[^}]*flex:1/);
+});
+
 test('failed invoice editor validates cents, date and summary, retains unsaved input on preview and saves via PUT',async()=>{
  const {p,calls,previews,modals}=setup([invoice('x',{recognition_status:'failed',amount_cents:null})]);
  await p.onShow();p.openEdit(event('x'));
