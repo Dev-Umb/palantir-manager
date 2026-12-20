@@ -412,6 +412,97 @@ class ReimbursementVoucherPdfTest extends TestCase
         $this->assertDatabaseHas('reimbursement_voucher_pdfs', ['version_id' => $record['id'], 'category' => '加油费']);
     }
 
+    public function test_form_merge_conflicts_preserve_visible_fields_and_retry_only_once_without_changing_originals(): void
+    {
+        $this->prepareDocuments();
+        $disk = Storage::disk('local');
+        $disk->makeDirectory('mixed');
+        $form = $this->voucherWithForm('0 0 1');
+        $disk->put('mixed/0.pdf', $disk->get('two.pdf'));
+        $disk->put('mixed/1.pdf', $form);
+        $disk->put('mixed/2.pdf', $this->voucherWithForm('1 0 0'));
+        $proof = Process::path($disk->path('mixed'))->run(['python3', '-B', '-c', <<<'PYTHON'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import os, sys
+from PIL import Image
+sys.path.insert(0, sys.argv[1])
+import merge_reimbursement_vouchers as merger
+
+poppler = merger.poppler
+calls = 0
+def conflicting_forms(*args):
+    global calls
+    if args[0] == 'pdfunite':
+        calls += 1
+    if calls == 1 and args[0] == 'pdfinfo' and str(args[-1]).startswith('part-'):
+        raise ValueError('Invalid PDF')
+    return poppler(*args)
+
+with patch.object(merger, 'poppler', conflicting_forms):
+    assert merger.merge([Path(f'{i}.pdf') for i in range(3)]) == 4
+assert calls == 2
+poppler('pdftoppm', '-scale-to', '80', '-png', 'merged.pdf', 'page')
+for i, expected in enumerate([(255,0,0), (0,128,0), (0,0,255), (255,0,0)], 1):
+    with Image.open(f'page-{i}.png') as image:
+        assert image.size == (80, 50)
+        assert all(abs(a-b) < 8 for a,b in zip(image.getpixel((40,25)), expected))
+
+original = Path('1.pdf').read_bytes()
+root = Path.cwd()
+for count in (1, 2):
+    with TemporaryDirectory() as tmp:
+        os.chdir(tmp)
+        paths = [Path(f'{i}.pdf') for i in range(count)]
+        for path in paths:
+            path.write_bytes(original)
+        attempts = []
+        def always_fails(*args):
+            if args[0] == 'pdfunite':
+                attempts.append(args[0])
+                raise ValueError('Invalid PDF')
+            return poppler(*args)
+        with patch.object(merger, 'poppler', always_fails):
+            if count == 1:
+                assert merger.merge(paths) == 1
+                assert Path('merged.pdf').read_bytes() == original and not attempts
+            else:
+                try:
+                    merger.merge(paths)
+                    raise AssertionError('Unexpected partial output')
+                except ValueError:
+                    assert len(attempts) == 2 and not Path('merged.pdf').exists()
+        os.chdir(root)
+PYTHON, base_path('scripts')]);
+
+        $this->assertTrue($proof->successful(), $proof->errorOutput());
+        $this->assertSame($form, $disk->get('mixed/1.pdf'));
+        $this->assertSame($disk->get('two.pdf'), $disk->get('mixed/0.pdf'));
+    }
+
+    private function voucherWithForm(string $color): string
+    {
+        $appearance = "$color rg 0 0 60 30 re f\n";
+        $objects = [
+            '<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>',
+            '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 50] /Resources << >> /Annots [5 0 R] >>',
+            '<< /Fields [5 0 R] /DR << /Font << /Helv 7 0 R >> >> /DA (/Helv 12 Tf 0 g) >>',
+            '<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [10 10 70 40] /F 0 /T (Receipt) /V (42) /AP << /N 6 0 R >> /P 3 0 R >>',
+            '<< /Type /XObject /Subtype /Form /BBox [0 0 60 30] /Resources << >> /Length '.strlen($appearance)." >>\nstream\n".$appearance.'endstream',
+            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+        ];
+        $pdf = "%PDF-1.4\n";
+        $xref = "0000000000 65535 f \n";
+        foreach ($objects as $index => $body) {
+            $xref .= sprintf("%010d 00000 n \n", strlen($pdf));
+            $pdf .= ($index + 1)." 0 obj\n".$body."\nendobj\n";
+        }
+
+        return $pdf."xref\n0 8\n".$xref."trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n".strlen($pdf)."\n%%EOF\n";
+    }
+
     public function test_five_hundred_originals_are_merged_in_bounded_groups_without_losing_pages(): void
     {
         $this->prepareDocuments();
