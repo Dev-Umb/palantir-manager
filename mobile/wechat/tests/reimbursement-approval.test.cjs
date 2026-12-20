@@ -271,14 +271,58 @@ test('mismatched version results do not update groups and revoked permission sto
  await p.voucher(detailEvent({category:'加油费',action:'download'}));
  assert.equal(h.files.length,0);
 });
-test('personal, legacy and non-admin details retain ordinary expansion and do not fetch voucher status',async()=>{
- for(const mode of ['personal','legacy','member']){
+test('owners can preview and download grouped PDFs, follow progress and withdraw without approval controls',async()=>{
+ const h=vouchers(),p=h.p;
+ h.role([{name:'business'}]);
+ h.record.owner={id:1,name:'本人'};
+ h.record.can_withdraw=true;
+ p.onLoad({id:7});
+ await p.refresh();
+ assert.equal(h.calls[0].url,'/reimbursements/versions/7?vouchers=1');
+ assert.equal(p.data.approvalEntry,false);
+ assert.equal(p.data.canApprove,false);
+ await p.decide(event('approve'));
+ assert.equal(h.calls.length,1);
+ p.toggleGroup(detailEvent({category:'加油费'}));
+ await p.voucher(detailEvent({category:'加油费',action:'preview'}));
+ await p.voucher(detailEvent({category:'加油费',action:'download'}));
+ await p.file(detailEvent({i:0,j:0,action:'download'}));
+ assert.deepEqual(h.files.map(({action,file})=>[action,file.content_url]),[
+  ['open','/merged?inline=1'],['exportPdf','/merged'],['share','/original'],
+ ]);
+ const completed={...pendingPdf,status:'ready',page_count:1,download_url:'/hotel'};
+ h.api.request=async(url,method)=>{
+  if(method==='POST'){
+   assert.equal(url,'/reimbursements/versions/7/withdraw');
+   return {record:{...h.record,status:'withdrawn',can_withdraw:false,can_resubmit:true,withdrawal_draft_id:'d1',voucher_pdfs:undefined,voucher_pdfs_url:undefined}};
+  }
+  assert.equal(url,'/pdfs');
+  return {version_id:7,voucher_pdfs:[readyPdf,completed]};
+ };
+ await p.withdraw();
+ assert.equal(p.data.record.expenseSummary.groups[0].open,true);
+ assert.equal(p.data.record.expenseSummary.groups[0].pdf.download_url,'/merged');
+ await h.runTimer(3000);
+ await p.voucher(detailEvent({category:'住宿费',action:'download'}));
+ assert.equal(h.files.at(-1).file.content_url,'/hotel');
+ assert.equal(h.timers.size,0);
+ p.resubmit();
+ assert.equal(h.visits.at(-1),'/pages/reimbursements/form?draft=d1');
+ h.clear();
+ assert.equal(h.files.at(-1).options.isCurrent(),false);
+ assert.equal(p.data.record,null);
+});
+
+test('non-owner, restricted and legacy details retain ordinary expansion and do not fetch voucher status',async()=>{
+ for(const mode of ['personal','legacy','member','cashier']){
   const h=vouchers(),p=h.p;
-  if(mode==='personal')p.onLoad({id:7});
+  h.record.owner={id:2};
+  if(mode==='personal'||mode==='cashier')p.onLoad({id:7});
+  if(mode==='cashier'){h.record.owner.id=1;h.role([{name:'cashier'}]);}
   if(mode==='member')h.role([]);
   if(mode==='legacy')delete h.record.voucher_pdfs;
   await p.refresh();
-  assert.equal(h.calls[0].url,'/reimbursements/versions/7'+(mode==='legacy'?'?approval=1':''));
+  assert.equal(h.calls[0].url,'/reimbursements/versions/7'+(mode==='legacy'?'?approval=1':'?vouchers=1'));
   assert.ok(p.data.record.expenseSummary.groups.every(group=>group.open && !group.pdf));
   assert.equal(h.timers.size,0);
   await p.voucher(detailEvent({category:'加油费',action:'preview'}));

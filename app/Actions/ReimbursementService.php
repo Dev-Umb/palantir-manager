@@ -89,7 +89,14 @@ class ReimbursementService
 
     public function canViewVoucherPdfs(User $actor, ReimbursementVersion $version): bool
     {
-        return ! $actor->isTimebookOperator() && ! $actor->isCashier() && $actor->roles()->where('name', 'admin')->exists()
+        if ($actor->isTimebookOperator() || $actor->isCashier()) {
+            return false;
+        }
+        if ($actor->id === $version->user_id) {
+            return $this->visible($actor)->whereKey($version->id)->exists();
+        }
+
+        return $actor->roles()->where('name', 'admin')->exists()
             && $this->assignedApprovals($actor)->whereKey($version->id)->exists();
     }
 

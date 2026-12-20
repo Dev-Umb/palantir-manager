@@ -15,3 +15,9 @@
 - [x] 3.2 Test mini program actions, refresh lifetime, preserved approval controls, originals, ZIP and legacy views.
 - [x] 3.3 Check formatting, mini program compilation, strict OpenSpec validation and the full local quality gate.
 - [x] 3.4 Verify Web assignment and detail props, group rendering, status refresh, preview, download and legacy behavior.
+
+## 4. Applicant access
+- [x] 4.1 Review the Web and mini program owner prototypes and map preserved actions.
+- [x] 4.2 Authorize owners on existing version-scoped detail, status and file endpoints.
+- [x] 4.3 Present the same grouped PDFs in both personal details without granting approval actions.
+- [x] 4.4 Cover ownership, cross-version denial, download, refresh and withdrawal with regression tests.

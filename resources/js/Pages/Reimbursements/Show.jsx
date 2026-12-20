@@ -65,8 +65,9 @@ function VersionDetails({ record, approval_ui = false, approval_view = false }) 
     const opinion = useRef(null);
     const canDecide = approval_ui && r.status === 'pending' && r.can_decide;
     const canAct = canDecide || r.can_withdraw;
+    const showVouchers = !approval_view && (approval_ui || Boolean(r.voucher_pdfs_url));
     useEffect(() => { setRecord(record); setNote(''); setMessage(''); setPreview(null); }, [record]);
-    useVoucherPdfUpdates(r, approval_ui, setRecord, setPreview, setMessage);
+    useVoucherPdfUpdates(r, showVouchers, setRecord, setPreview, setMessage);
     async function act(decision) {
         if (lock.current) return;
         if (decision === 'reject' && !note.trim()) {
@@ -93,7 +94,8 @@ function VersionDetails({ record, approval_ui = false, approval_view = false }) 
             setMessage(e.message);
             if ([403, 409].includes(e.status) || !e.status || e.status >= 500) {
                 try {
-                    const response = await request(r.voucher_pdfs_url ? `${r.url}?approval=1` : r.url);
+                    const view = approval_ui ? 'approval=1' : 'vouchers=1';
+                    const response = await request(r.voucher_pdfs_url ? `${r.url}?${view}` : r.url);
                     const updated = (await response.json()).record;
                     setRecord(updated);
                     if (!updated.can_decide || updated.node_index !== r.node_index) setNote('');
@@ -135,7 +137,7 @@ function VersionDetails({ record, approval_ui = false, approval_view = false }) 
         <section className="oa-panel"><h2>申请信息</h2><dl className="oa-info"><div><dt>发起人</dt><dd>{r.owner?.name}</dd></div><div><dt>报销类型</dt><dd>{r.type}</dd></div><div><dt>报销总额</dt><dd className="oa-amount">¥{money(r.total_cents)}</dd></div><div><dt>提交时间</dt><dd>{new Date(r.created_at).toLocaleString('zh-CN')}</dd></div></dl><p className="oa-note">{r.note}</p><div className="oa-actions"><span>提交版本</span>{r.versions.map((v) => <Link key={v.number} href={v.url} aria-current={v.number === r.number ? 'page' : undefined}>V{v.number}</Link>)}</div></section>
         <details className="oa-panel" open>
             <summary>费用明细 <span>¥{money(r.total_cents)}</span></summary>
-            <ExpenseDetails record={r} approval={approval_ui} preview={setPreview} download={download} busy={busy} />
+            <ExpenseDetails record={r} showVouchers={showVouchers} preview={setPreview} download={download} busy={busy} />
         </details>
         <details className="oa-panel" open><summary>审批进度</summary>{r.blocked && <p role="alert">当前节点存在失效审批人，请联系管理员处理；流程不会自动跳过。</p>}{r.flow.nodes.map((node, i) => <div className={`oa-node ${i < r.node_index ? 'done' : i === r.node_index ? 'current' : ''}`} key={i}><h3>{i + 1}. {node.name} <small>{node.mode === 'all' ? '会签' : '或签'} · {i < r.node_index ? '已通过' : r.status === 'withdrawn' ? (i === r.node_index ? '已撤回' : '未执行') : i === r.node_index ? r.status === 'rejected' ? '已驳回' : '处理中' : '待处理'}</small></h3><p>{node.people.map((p) => p.name).join('、')}</p>{r.decisions.filter((d) => d.node === i).map((d) => <p key={d.user_id}>{d.name} · {d.decision === 'approve' ? '同意' : '驳回'} · {new Date(d.at).toLocaleString('zh-CN')}{d.note && <span className="oa-note">：{d.note}</span>}</p>)}</div>)}</details>
         <details className="oa-panel" open><summary>知会人员</summary>

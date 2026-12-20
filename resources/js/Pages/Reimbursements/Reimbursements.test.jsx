@@ -324,11 +324,12 @@ it('distinguishes unfilled manual amounts from zero while keeping the category P
     expect(button('下载 发票.pdf')).toBeVisible();
 });
 
-it('places one verified PDF in the correct category and retains all item fields, amounts and individual file actions', async () => {
+it.each(['owner', 'approver'])('places one verified PDF in the correct category and retains fields, amounts and individual file actions for the %s', async (view) => {
     vi.stubGlobal('fetch', vi.fn(async () => response({})));
     URL.createObjectURL = vi.fn(() => 'blob:merged');
     URL.revokeObjectURL = vi.fn();
-    const { container } = render(<Show approval_ui record={grouped} />);
+    const approval = view === 'approver';
+    const { container } = render(<Show approval_ui={approval} record={{ ...grouped, can_withdraw: !approval }} />);
     expect(container.querySelectorAll('details')).toHaveLength(3);
     const totals = screen.getByLabelText('费用分类汇总');
     expect(totals).toHaveTextContent('3 类费用 · 4 笔明细');
@@ -366,16 +367,23 @@ it('places one verified PDF in the correct category and retains all item fields,
     fireEvent.click(button('关闭'));
     fireEvent.click(button('加油费 · 收起明细'));
     expect(screen.queryByText('1. 燃油费')).toBeNull();
-    expect(button('打回给申请人')).toBeVisible();
+    if (approval) {
+        expect(button('打回给申请人')).toBeVisible();
+    } else {
+        expect(button('撤回申请')).toBeVisible();
+        expect(screen.queryByRole('button', { name: '同意' })).toBeNull();
+        expect(screen.queryByLabelText('审批意见')).toBeNull();
+        expect(screen.queryByRole('button', { name: '打回给申请人' })).toBeNull();
+    }
 });
 
-it('downloads the exact merged filename, individual originals and originals ZIP, but never exports an incomplete PDF', async () => {
+it.each(['owner', 'approver'])('downloads the correct merged PDF, originals and ZIP and rejects incomplete downloads for the %s', async (view) => {
     const names = [];
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () { names.push(this.download); });
     vi.stubGlobal('fetch', vi.fn(async () => response({})));
     URL.createObjectURL = vi.fn(() => 'blob:file');
     URL.revokeObjectURL = vi.fn();
-    render(<Show approval_ui record={grouped} />);
+    render(<Show approval_ui={view === 'approver'} record={grouped} />);
     fireEvent.click(button('住宿费 · 明细与原件'));
     for (const [label, url, name] of [
         ['下载加油费合并 PDF', '/merged', merged.name],
@@ -434,7 +442,7 @@ it('discards delayed status results on version changes and hides voucher actions
     await tick(3000);
     expect(screen.queryByText('预览合并 PDF')).toBeNull();
     expect(screen.queryByRole('button', { name: '同意' })).toBeNull();
-    expect(screen.getByRole('status')).toHaveTextContent('审批权限或记录已变化');
+    expect(screen.getByRole('status')).toHaveTextContent('凭证访问权限或记录已变化');
     await tick(30000);
     expect(fetch).toHaveBeenCalledTimes(2);
 });
@@ -458,7 +466,31 @@ it('keeps finished approvals readable and pending voucher updates alive when the
     expect(fetch).toHaveBeenCalledTimes(2);
 });
 
-it('preserves the ordinary detail and does not poll in a read-only cashier or personal view', async () => {
+it('keeps the same owner vouchers and expanded originals on withdrawal and refreshes a pending group', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
+    const owner = { ...grouped, can_decide: false, can_withdraw: true };
+    const withdrawn = { ...owner, can_withdraw: false, can_resubmit: true, status: 'withdrawn', withdrawal_draft_id: 'd1' };
+    delete withdrawn.voucher_pdfs;
+    delete withdrawn.voucher_pdfs_url;
+    vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce(response({ record: withdrawn }))
+        .mockResolvedValueOnce(response({ version_id: 1, voucher_pdfs: [merged, { ...merged, ...hotel, status: 'ready', name: '住宿.pdf' }] })));
+    render(<Show record={owner} />);
+    fireEvent.click(button('加油费 · 明细与原件'));
+    await act(async () => fireEvent.click(button('撤回申请')));
+    expect(fetch).toHaveBeenCalledWith(record.url + '/withdraw', expect.objectContaining({ method: 'POST' }));
+    expect(screen.getByText('继续编辑草稿')).toHaveAttribute('href', '/reimbursements/create?draft=d1');
+    expect(button('预览加油费合并 PDF')).toBeVisible();
+    await tick(3000);
+    expect(fetch).toHaveBeenLastCalledWith('/pdfs', expect.anything());
+    expect(button('下载住宿费合并 PDF')).toBeVisible();
+    expect(screen.getByText('1. 燃油费')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '同意' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '撤回申请' })).toBeNull();
+});
+
+it('preserves the ordinary detail and does not poll in a read-only cashier view', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('fetch', vi.fn());
     render(<Show approval_view record={grouped} />);

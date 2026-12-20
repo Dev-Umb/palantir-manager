@@ -1,14 +1,25 @@
 const api=require('../../services/api'),u=require('../../utils/page'),oa=require('./common'),attachments=require('../../services/attachments');
 
+function canReadVouchers(record,approvalEntry){
+ const user=api.user();
+ if(!user || user.roles?.some(role=>['cashier','timebook_operator'].includes(role.name)))return false;
+ return approvalEntry?oa.isAdmin():user.id!=null && record?.owner?.id===user.id;
+}
+
 function displayRecord(raw,approvalEntry,previous){
- const record=oa.display(approvalEntry?raw:{...raw,voucher_pdfs:[],voucher_pdfs_url:null});
- if(approvalEntry && previous?.id===record.id && record.voucher_pdfs?.length){
+ const record=oa.display(canReadVouchers(raw,approvalEntry)?raw:{...raw,voucher_pdfs:[],voucher_pdfs_url:null});
+ if(previous?.id===record.id && record.voucher_pdfs?.length){
   for(const group of record.expenseSummary.groups){
    const old=previous.expenseSummary.groups.find(g=>g.description===group.description);
    if(old)group.open=old.open;
   }
  }
  return record;
+}
+
+function afterAction(raw,approvalEntry,previous){
+ const pdfs=previous?.id===raw.id && previous.voucher_pdfs ? {voucher_pdfs:previous.voucher_pdfs,voucher_pdfs_url:previous.voucher_pdfs_url} : {};
+ return displayRecord({...raw,...pdfs},approvalEntry,previous);
 }
 
 Page({
@@ -36,7 +47,7 @@ Page({
   await u.run(this,async()=>{
    await api.session();
    const approvalEntry=this.approvalEntry && oa.isAdmin();
-   const result=await api.request('/reimbursements/versions/'+this.id+(approvalEntry?'?approval=1':''));
+   const result=await api.request('/reimbursements/versions/'+this.id+(approvalEntry?'?approval=1':'?vouchers=1'));
    const record=displayRecord(result.record,approvalEntry,previous);
    return {record,approvalEntry,canApprove:approvalEntry&&!this.completed&&record.can_decide};
   });
@@ -49,11 +60,11 @@ Page({
  },
  schedulePdfUpdates(delay=3000){
   const record=this.data.record;
-  if(this.hidden || this.pdfTimer!=null || !this.data.approvalEntry || !record?.voucher_pdfs_url ||
+  if(this.hidden || this.pdfTimer!=null || !record?.voucher_pdfs_url || !canReadVouchers(record,this.data.approvalEntry) ||
      !record.voucher_pdfs?.some(pdf=>pdf.status==='pending'))return;
   const epoch=api.epoch(), token=this.pdfSequence, id=record.id, url=record.voucher_pdfs_url;
   const current=()=>epoch===api.epoch() && token===this.pdfSequence && !this.hidden &&
-   this.data.approvalEntry && oa.isAdmin() && this.data.record?.id===id;
+   this.data.record?.id===id && canReadVouchers(this.data.record,this.data.approvalEntry);
   this.pdfTimer=setTimeout(async()=>{
    try{
     if(!current())return;
@@ -68,7 +79,7 @@ Page({
    }catch(error){
     if(!current())return;
     if(error.status===403 || error.status===404){
-     this.setData({canApprove:false,record:null,approvalEntry:false,rejectSheet:false,error:'审批权限或记录已变化，请刷新'});
+     this.setData({canApprove:false,record:null,approvalEntry:false,rejectSheet:false,error:'凭证访问权限或记录已变化，请刷新'});
     }
    }finally{
     if(token===this.pdfSequence)this.pdfTimer=null;
@@ -102,7 +113,7 @@ Page({
    const confirmed=await new Promise((resolve,reject)=>wx.showModal({title:'撤回这笔报销申请？',content:'审批将停止，费用和附件自动保存到我的草稿，已有审批记录会保留。',confirmText:'撤回申请',success:r=>resolve(r.confirm),fail:reject}));
    if(!confirmed || !current())return;
    const result=await api.request('/reimbursements/versions/'+record.id+'/withdraw','POST',{});
-   if(current())this.setData({record:oa.display(result.record),canApprove:false,decisionResult:result.record.withdrawal_draft_id?'已撤回，已保存到我的草稿':'已撤回申请'});
+   if(current())this.setData({record:afterAction(result.record,false,this.data.record),canApprove:false,decisionResult:result.record.withdrawal_draft_id?'已撤回，已保存到我的草稿':'已撤回申请'});
   }catch(e){if(current()){refresh=true;this.setData({error:e.message || '请刷新核对申请状态'});}}
   finally{if(current())this.setData({busy:false});}
   if(refresh && current()){const message=this.data.error;await this.refresh();if(epoch===api.epoch() && this.sequence===sequence+1)this.setData({error:message});}
@@ -126,9 +137,8 @@ Page({
    const response=await api.request('/reimbursements/versions/'+record.id+'/decision','POST',{node_index:record.node_index,decision,note});
    if(!current())return;
    const previous=this.data.record;
-   const pdfs=previous?.id===response.record.id && previous.voucher_pdfs ? {voucher_pdfs:previous.voucher_pdfs,voucher_pdfs_url:previous.voucher_pdfs_url} : {};
    if(!previous || !this.data.approvalEntry || !oa.isAdmin())return;
-   const updated=displayRecord({...response.record,...pdfs},true,previous);
+   const updated=afterAction(response.record,true,previous);
    this.setData({rejectSheet:false,record:updated,canApprove:this.approvalEntry&&oa.isAdmin()&&updated.can_decide,decisionNote:'',decisionResult:decision==='approve'?'已提交通过意见':'已驳回'});
   }catch(error){
    if(current()){
@@ -143,13 +153,13 @@ Page({
   }
  },
  async voucher(e){
-  if(this.data.busy || !this.data.approvalEntry || !oa.isAdmin())return;
+  if(this.data.busy || !canReadVouchers(this.data.record,this.data.approvalEntry))return;
   const {category,action}=e.currentTarget.dataset;
   const pdf=this.data.record?.expenseSummary.groups.find(group=>group.description===category)?.pdf;
   if(!pdf || pdf.status!=='ready' || !['preview','download'].includes(action))return;
   const sequence=this.sequence,epoch=api.epoch(),id=this.data.record.id;
   const isCurrent=()=>!this.hidden && this.sequence===sequence && api.epoch()===epoch &&
-   this.data.approvalEntry && this.data.record?.id===id && oa.isAdmin();
+   this.data.record?.id===id && canReadVouchers(this.data.record,this.data.approvalEntry);
   const file={name:pdf.name,mime:'application/pdf',kind:'pdf',size:pdf.size,
    content_url:action==='preview'?pdf.preview_url:pdf.download_url};
   this.setData({busy:true,error:''});
