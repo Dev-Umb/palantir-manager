@@ -56,10 +56,10 @@ function VoucherGroup({ group, pdf, items, actions }) {
     </section>;
 }
 
-export function ExpenseDetails({ record, approval, ...actions }) {
+export function ExpenseDetails({ record, showVouchers, ...actions }) {
     const { items, voucher_pdfs: pdfs } = record;
     const zip = () => actions.download(record.zip_url, `BX-${record.reimbursement_id}-V${record.number}-发票.zip`);
-    if (!approval || !pdfs?.length) {
+    if (!showVouchers || !pdfs?.length) {
         return <>
             <ExpenseTotals items={items} />
             <button disabled={actions.busy} onClick={zip}>一键下载全部发票</button>

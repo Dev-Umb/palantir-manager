@@ -1,8 +1,8 @@
 import { useEffect } from 'react';
 
-export function useVoucherPdfUpdates(record, approval, setRecord, setPreview, setMessage) {
+export function useVoucherPdfUpdates(record, enabled, setRecord, setPreview, setMessage) {
     const { id, voucher_pdfs_url: url } = record;
-    const pending = approval && record.voucher_pdfs?.some(pdf => pdf.status === 'pending');
+    const pending = enabled && record.voucher_pdfs?.some(pdf => pdf.status === 'pending');
 
     useEffect(() => {
         if (!pending || !url) return;
@@ -24,7 +24,7 @@ export function useVoucherPdfUpdates(record, approval, setRecord, setPreview, se
                 if (response.redirected || [401, 403, 404, 419].includes(response.status)) {
                     setRecord(current => ({ ...current, can_decide: false, voucher_pdfs: [], voucher_pdfs_url: null }));
                     setPreview(null);
-                    setMessage('审批权限或记录已变化，请刷新页面核对。');
+                    setMessage('凭证访问权限或记录已变化，请刷新页面核对。');
                     return;
                 }
                 if (response.ok) {

@@ -205,7 +205,8 @@ class ReimbursementController extends Controller
 
         $record = $this->service->present($request->user(), $version);
         $web = ! $request->expectsJson() || $request->header('X-Inertia');
-        if (($web || $request->boolean('approval')) && $this->service->canViewVoucherPdfs($request->user(), $version)) {
+        $personalVouchers = $request->boolean('vouchers') && $request->user()->id === $version->user_id;
+        if (($web || $request->boolean('approval') || $personalVouchers) && $this->service->canViewVoucherPdfs($request->user(), $version)) {
             $record['voucher_pdfs'] = $pdfs->present($version);
             $record['voucher_pdfs_url'] = route('reimbursements.voucher-pdfs.index', $version, false);
 

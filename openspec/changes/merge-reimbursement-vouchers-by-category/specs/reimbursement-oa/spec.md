@@ -23,8 +23,8 @@ The system SHALL prepare one private PDF per category containing originals after
 - **WHEN** an input cannot be verified or merged, or storage fails
 - **THEN** no partial file is served, retries are bounded, failed categories retain original access and other categories and approval decisions proceed independently
 
-### Requirement: Protected mini program and Web approval previews and downloads
-Assigned administrator approvers SHALL be able to preview or download each ready PDF from the corresponding summary row on both the WeChat mini program and Web, and independently access individual originals.
+### Requirement: Protected mini program and Web voucher previews and downloads
+Reimbursement owners and assigned administrator approvers SHALL be able to preview or download each ready PDF from the corresponding summary row on both the WeChat mini program and Web, and independently access individual originals.
 
 #### Scenario: Web approval detail
 - **WHEN** an assigned administrator views a version with category PDFs in the Web application
@@ -39,9 +39,17 @@ Assigned administrator approvers SHALL be able to preview or download each ready
 - **THEN** status updates without clearing the approval note or toggling expanded groups, and hiding the page or changing accounts prevents stale updates or file actions
 
 #### Scenario: Access denied or mismatched
-- **WHEN** a user lacks the administrator role or version assignment, or requests an output under a different version
+- **WHEN** a user is neither the authorized version owner nor an assigned administrator approver, has a restricted cashier or timebook role, or requests an output under a different version
 - **THEN** protected metadata and file content are unavailable and no private object keys are exposed
 
-#### Scenario: Legacy and personal views
-- **WHEN** a user views personal reimbursements, an old version without generated PDFs or an older client
+#### Scenario: Personal reimbursement details
+- **WHEN** a submitter opens their own pending, completed, rejected or withdrawn version in My reimbursements on Web or the mini program
+- **THEN** the same category PDFs, previews, downloads, generation states, original files and ZIP are available without a second merge, while withdrawal, draft editing and resubmission remain available when allowed and viewing grants no decision power
+
+#### Scenario: View boundaries
+- **WHEN** an applicant requests another person's files, opens another submitted version or loses access while waiting for a PDF
+- **THEN** no foreign or stale voucher data can be used and ordinary list and non-opt-in JSON responses remain unchanged
+
+#### Scenario: Legacy views
+- **WHEN** a user views an old version without generated PDFs or an older client
 - **THEN** the original item details, individual preview and download, full originals list, ZIP and decision boundaries remain unchanged
