@@ -6,6 +6,22 @@ use PHPUnit\Framework\TestCase;
 
 class BusinessUploadRouteConfigurationTest extends TestCase
 {
+    public function test_only_steel_demos_accept_512_mib_plus_multipart_overhead(): void
+    {
+        $configuration = file_get_contents(__DIR__.'/../../deploy/nginx/palantir-steel-girder-uploads.conf');
+        $this->assertSame(1, preg_match('~location = /steel-girder-projects/demos \{([^}]+)\}~', $configuration, $demo));
+        $this->assertStringContainsString('client_max_body_size 513m;', $demo[1]);
+        $this->assertStringContainsString('upload_max_filesize=512M', $demo[1]);
+        $this->assertStringContainsString('post_max_size=513M', $demo[1]);
+        $this->assertSame(1, substr_count($configuration, 'upload_max_filesize=512M'));
+        foreach (['drawings' => 200, 'material' => 10] as $endpoint => $limit) {
+            $this->assertSame(1, preg_match('~location \x7e "([^"]+/'.$endpoint.'\$)" \{([^}]+)\}~', $configuration, $matches));
+            $this->assertMatchesRegularExpression('~'.$matches[1].'~', '/steel-girder-projects/projects/01a003c0-5cea-7366-ab2a-d0fdf19fdaec/'.$endpoint);
+            $this->assertDoesNotMatchRegularExpression('~'.$matches[1].'~', '/steel-girder-projects/demos');
+            $this->assertStringContainsString('upload_max_filesize='.$limit.'M', $matches[2]);
+        }
+    }
+
     public function test_reimbursement_upload_accepts_one_hundred_mib_with_multipart_overhead(): void
     {
         $configuration = file_get_contents(__DIR__.'/../../deploy/nginx/palantir-business-uploads.conf');

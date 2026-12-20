@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Form, Head, Link, router } from '@inertiajs/react';
 import { ArrowLeft, ArrowUpRight, Box, Check, ChevronRight, Clock3, Copy, Globe2, History, Plus, Search, UploadCloud } from 'lucide-react';
 import Layout from '../../Components/Layout';
@@ -13,23 +13,30 @@ function Badge({ state, live }) {
     return <span className={'ds-badge ds-' + (live ? 'live' : state)}><i />{live ? '线上版本' : labels[state] || '暂无发布'}</span>;
 }
 
-function PackageForm({ site, close }) {
-    const [filename, setFilename] = useState('');
-    const picker = useRef(null);
+function PackageForm({ site, close, packageLimitMiB }) {
+    const [file, setFile] = useState(null);
+    const sizeMiB = (file?.size || 0) / (1024 * 1024);
+    const oversized = sizeMiB > packageLimitMiB;
     return <section className="ds-upload">
         <h2>{site ? '上传新版本' : '新建演示站点'}</h2>
-        <Form action={root} method="post" encType="multipart/form-data" onSuccess={close}>
+        <Form action={root} method="post" encType="multipart/form-data" onBefore={() => !oversized} onSuccess={close}>
             {({ processing, progress, errors }) => <>
                 {site ? <input type="hidden" name="site_id" value={site.id} /> : <label className="ds-field">站点名称<input name="name" required maxLength={180} placeholder="例如：吊车吊装演示" /></label>}
-                <label className="ds-drop"><UploadCloud size={25} /><strong>{filename || '选择 HTML 离线包'}</strong><small>ZIP · 最大 200 MiB</small><input ref={picker} type="file" accept=".zip" name="package" required onChange={e => setFilename(e.target.files[0]?.name || '')} /></label>
+                <label className="ds-drop">
+                    <UploadCloud size={25} /><strong>{file?.name || '选择 HTML 离线包'}</strong>
+                    <small>{file ? sizeMiB.toFixed(1) + ' MiB' : 'ZIP'} · 最大 {packageLimitMiB} MiB</small>
+                    <small>普通离线包将整体公开。没有根目录首页的工程包，识别到唯一的 web/dist/index.html 时仅公开该网页目录。</small>
+                    <input type="file" accept=".zip" name="package" required disabled={processing} onChange={e => setFile(e.target.files[0] || null)} />
+                </label>
+                {oversized && <p role="alert">ZIP 超过 {packageLimitMiB} MiB，请单独压缩网页目录后重新选择。</p>}
                 {Object.values(errors).map(msg => <p role="alert" key={msg}>{msg}</p>)}
-                <div className="ds-actions"><button type="button" disabled={processing} onClick={close}>取消</button><button className="ds-primary" disabled={processing}>{processing ? (progress?.percentage < 100 ? '上传 ' + progress.percentage + '%' : '发布中…') : '上传并发布'}</button></div>
+                <div className="ds-actions"><button type="button" disabled={processing} onClick={close}>取消</button><button className="ds-primary" disabled={processing || oversized}>{processing ? (progress?.percentage === 100 ? '发布中…' : '上传 ' + (progress?.percentage ?? 0) + '%') : '上传并发布'}</button></div>
             </>}
         </Form>
     </section>;
 }
 
-export default function Demos({ sites = [], site, deployments = [], events = {}, share, errors = {} }) {
+export default function Demos({ sites = [], site, deployments = [], events = {}, share, packageLimitMiB, errors = {} }) {
     const [upload, setUpload] = useState(false);
     const [query, setQuery] = useState('');
     const [filter, setFilter] = useState('');
@@ -46,7 +53,7 @@ export default function Demos({ sites = [], site, deployments = [], events = {},
             <div className="ds-heading"><div className="ds-title"><span className="ds-icon"><Box /></span><h1>{site?.name || '演示站点'}</h1></div>
                 <button className="ds-primary" onClick={() => setUpload(true)}><Plus size={16} />{site ? '上传新版本' : '新建站点'}</button></div>
         </header>
-        {upload && <PackageForm site={site} close={() => setUpload(false)} />}
+        {upload && <PackageForm site={site} packageLimitMiB={packageLimitMiB} close={() => setUpload(false)} />}
         {site ? <>
             <section className="ds-current"><div><div className="ds-caption"><Globe2 size={15} />线上部署</div><h2>{live ? '版本 v' + live.version : '尚无线上的版本'}</h2>
                 {live && <p>{live.name} · {time(live.updated_at)}</p>}

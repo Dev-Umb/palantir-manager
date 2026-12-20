@@ -15,6 +15,8 @@ use Throwable;
 
 class SteelDemoController extends Controller
 {
+    private const int PACKAGE_LIMIT_MIB = 512;
+
     public function index(): Response
     {
         $sites = DB::table('steel_demo_sites as s')->leftJoin('steel_demo_deployments as d', 'd.id', '=', 's.current_id')
@@ -22,7 +24,7 @@ class SteelDemoController extends Controller
                 $join->on('latest.site_id', '=', 's.id')->on('latest.version', '=', 's.sequence');
             })->orderByDesc('s.updated_at')->get(['s.*', 'd.version as live_version', 'latest.status as latest_status']);
 
-        return Inertia::render('SteelGirderProjects/Demos', ['sites' => $sites]);
+        return Inertia::render('SteelGirderProjects/Demos', ['sites' => $sites, 'packageLimitMiB' => self::PACKAGE_LIMIT_MIB]);
     }
 
     public function show(string $site): Response
@@ -31,7 +33,7 @@ class SteelDemoController extends Controller
         $versions = DB::table('steel_demo_deployments')->where('site_id', $site)->orderByDesc('version')->get();
         $events = DB::table('steel_demo_events')->whereIn('deployment_id', $versions->pluck('id'))->orderByDesc('id')->get()->groupBy('deployment_id');
 
-        return Inertia::render('SteelGirderProjects/Demos', ['site' => $record, 'deployments' => $versions, 'events' => $events, 'share' => route('steel-demo.visit', $site)]);
+        return Inertia::render('SteelGirderProjects/Demos', ['site' => $record, 'deployments' => $versions, 'events' => $events, 'share' => route('steel-demo.visit', $site), 'packageLimitMiB' => self::PACKAGE_LIMIT_MIB]);
     }
 
     public function visit(string $site): RedirectResponse
@@ -45,7 +47,11 @@ class SteelDemoController extends Controller
 
     public function store(Request $request, PublishSteelDemo $publisher): RedirectResponse
     {
-        $request->validate(['package' => ['required', 'file', 'max:204800'], 'site_id' => ['nullable', 'uuid', 'exists:steel_demo_sites,id'], 'name' => ['nullable', 'string', 'max:180']]);
+        $request->validate([
+            'package' => ['required', 'file', 'max:'.(self::PACKAGE_LIMIT_MIB * 1024)],
+            'site_id' => ['nullable', 'uuid', 'exists:steel_demo_sites,id'],
+            'name' => ['nullable', 'string', 'max:180'],
+        ], ['package.max' => '演示 ZIP 不能超过 '.self::PACKAGE_LIMIT_MIB.' MiB。']);
         $file = $request->file('package');
         $id = (string) Str::uuid();
         $site = $request->input('site_id') ?: (string) Str::uuid();

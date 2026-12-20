@@ -19,6 +19,21 @@ The workbench SHALL accept a static ZIP from an authenticated steel girder manag
 - **WHEN** a guest or a view-only user requests a publishing operation
 - **THEN** access is denied and existing project and drawing permissions still apply
 
+### Requirement: Large demo archives
+The demo uploader SHALL accept ZIP files up to 512 MiB without changing other upload limits or relaxing full-archive validation.
+
+#### Scenario: Update from a complete engineering export
+- **WHEN** a manager uploads a 500 MiB project with no root or wrapper index and one web/dist/index.html at the project root, alongside other HTML and source material
+- **THEN** only that web/dist tree is published, the existing share link opens its index, and the previous ready version remains available for rollback
+
+#### Scenario: Ordinary offline package
+- **WHEN** a root or single wrapper index exists or an ordinary archive contains a single named HTML file
+- **THEN** the existing entry and relative asset links continue to work
+
+#### Scenario: Reject an invalid update
+- **WHEN** the ZIP exceeds 512 MiB, contains unsafe paths even outside the web tree, exceeds extraction limits or has ambiguous entries
+- **THEN** the user sees an error and the current share link remains on the previous version
+
 ### Requirement: Withdraw a presentation
 The workbench SHALL let a manager withdraw a deployment and report completion after origin removal and CDN invalidation.
 
