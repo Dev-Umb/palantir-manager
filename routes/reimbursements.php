@@ -4,6 +4,7 @@ use App\Http\Controllers\InvoiceStationController;
 use App\Http\Controllers\ReimbursementBatchController;
 use App\Http\Controllers\ReimbursementController;
 use App\Http\Controllers\ReimbursementDraftController;
+use App\Http\Controllers\ReimbursementDraftVoucherPdfController;
 use App\Http\Controllers\ReimbursementEvidenceController;
 use Illuminate\Support\Facades\Route;
 
@@ -36,6 +37,8 @@ Route::middleware(['auth', 'reimbursement-access'])->prefix('reimbursements')->n
     Route::put('/drafts/{draft}', [ReimbursementDraftController::class, 'update'])->whereUuid('draft')->middleware('throttle:120,1')->name('drafts.update');
     Route::delete('/drafts/{draft}', [ReimbursementDraftController::class, 'destroy'])->whereUuid('draft')->middleware('throttle:30,1')->name('drafts.destroy');
     Route::get('/drafts/{draft}/files/{upload}', [ReimbursementDraftController::class, 'file'])->whereUuid('draft')->name('drafts.file');
+    Route::post('/drafts/{draft}/voucher-pdfs', [ReimbursementDraftVoucherPdfController::class, 'prepare'])->whereUuid('draft')->middleware('throttle:90,1,draft-vouchers')->name('drafts.voucher-pdfs.prepare');
+    Route::get('/drafts/{draft}/voucher-pdfs/{pdf}', [ReimbursementDraftVoucherPdfController::class, 'file'])->whereUuid(['draft', 'pdf'])->name('drafts.voucher-pdfs.file');
     Route::get('/approvals', [ReimbursementController::class, 'approvals'])->name('approvals');
     Route::get('/workspace', [ReimbursementController::class, 'workspace'])->name('workspace');
     Route::get('/options', [ReimbursementController::class, 'options'])->name('options');

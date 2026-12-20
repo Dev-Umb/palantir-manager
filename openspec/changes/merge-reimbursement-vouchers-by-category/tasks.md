@@ -21,3 +21,10 @@
 - [x] 4.2 Authorize owners on existing version-scoped detail, status and file endpoints.
 - [x] 4.3 Present the same grouped PDFs in both personal details without granting approval actions.
 - [x] 4.4 Cover ownership, cross-version denial, download, refresh and withdrawal with regression tests.
+
+## 5. Draft and rejected versions
+- [x] 5.1 Review a responsive prototype, draft lifecycle, history scope and original preservation.
+- [x] 5.2 Isolate temporary draft outputs, verify current ownership, sources, revision, ordering, cleanup and failed jobs.
+- [x] 5.3 Implement a dry-run and repeatable rejected-only backfill and handle future rejection of legacy versions.
+- [x] 5.4 Enable owner preview and download on Web and WeChat, retaining editing, review and submission.
+- [x] 5.5 Test both clients, protected files, stale requests, rejected history, real mixed originals and quality checks.

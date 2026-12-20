@@ -25,7 +25,7 @@ class ReimbursementDraftController extends Controller
             ->where(fn ($q) => $q->whereNull('batch_id')->orWhereJsonLength('payload->items', '>', 0));
         $unread = (clone $drafts)->whereNotNull('batch_id')->whereNull('viewed_at')->count();
         $records = $drafts->with(['batch:id,source', 'stationItems:id,draft_id,upload_id'])
-            ->latest('updated_at')->paginate(20)->through(fn ($d) => $this->drafts->present($d));
+            ->latest('updated_at')->paginate(20)->through(fn ($d) => $this->drafts->present($d, includeVoucherUrl: false));
 
         return $this->page($request, 'Drafts', ['records' => $records, 'unread_drafts' => $unread]);
     }

@@ -331,6 +331,15 @@ class ReimbursementService
             if ($version->status === 'approved') {
                 $this->station->archive($version);
             }
+            if ($version->status === 'rejected') {
+                DB::afterCommit(function () use ($version): void {
+                    try {
+                        $this->voucherPdfs->enqueue($version);
+                    } catch (\Throwable $error) {
+                        report($error);
+                    }
+                });
+            }
             $event = $version->status === 'pending' ? 'progress:'.count($decisions) : $version->status;
             $message = match ($version->status) {
                 'approved' => '报销审批通过',

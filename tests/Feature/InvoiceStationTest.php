@@ -113,6 +113,22 @@ class InvoiceStationTest extends TestCase
             'note' => '出差', 'submission_key' => (string) Str::uuid()];
     }
 
+    public function test_draft_pdfs_do_not_submit_release_or_rerecognize_station_items(): void
+    {
+        $first = $this->ready('first');
+        $second = $this->ready('second');
+        $draft = $this->draft($first, $second);
+        $before = $first->fresh()->getRawOriginal();
+        $url = '/reimbursements/drafts/'.$draft->id;
+        $link = $this->getJson($url)->assertOk()->assertJsonPath('draft.batch_source', 'invoice_station')->json('draft.voucher_pdfs_url');
+        $this->postJson($link, ['revision' => $draft->revision])->assertOk()
+            ->assertJsonCount(1, 'voucher_pdfs')->assertJsonPath('voucher_pdfs.0.original_count', 2)
+            ->assertJsonPath('voucher_pdfs.0.category', '加油费')->assertJsonPath('voucher_pdfs.0.status', 'pending');
+        $this->assertSame($before, $first->fresh()->getRawOriginal());
+        $this->assertSame('in_draft', $second->fresh()->reimbursement_status);
+        $this->assertDatabaseCount('reimbursement_versions', 0);
+    }
+
     public function test_reserve_confirm_idempotency_content_validation_private_preview_and_duplicates(): void
     {
         $file = $this->reserve();

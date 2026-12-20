@@ -5,6 +5,7 @@ namespace App\Support;
 use App\Models\ReimbursementUpload;
 use App\Models\ReimbursementVoucherPdf;
 use App\Models\StoredAttachment;
+use Closure;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
@@ -35,15 +36,48 @@ class VoucherPdfMerger
         $uploads = ReimbursementUpload::where('reimbursement_id', $version->reimbursement_id)
             ->where('user_id', $version->user_id)->whereKey(array_keys($originals))->pluck('stored_attachment_id', 'id');
         $stored = StoredAttachment::whereKey($uploads->values()->all())->get()->keyBy('id');
-        $bytes = array_sum(array_column($originals, 'size'));
+        $files = [];
+        foreach ($originals as $id => $original) {
+            $file = $stored->get($uploads->get($id));
+            if (! $file || $file->mime_type !== $original['mime'] || (int) $file->size !== $original['size']) {
+                throw new UnexpectedValueException('原件与提交记录不符。');
+            }
+            $files[] = $file;
+        }
 
-        return $this->workspace->run(function (string $directory) use ($pdf, $originals, $uploads, $stored): array {
-            $inputs = [];
-            foreach ($originals as $id => $original) {
-                $file = $stored->get($uploads->get($id));
-                if (! $file || $file->mime_type !== $original['mime'] || (int) $file->size !== $original['size']) {
-                    throw new UnexpectedValueException('原件与提交记录不符。');
+        return $this->merge($files, function (string $path, int $pages, int $size, string $sha256) use ($pdf): array {
+            $key = ReimbursementVoucherPdf::storageKey($pdf->id);
+            $stream = fopen($path, 'rb');
+            try {
+                $this->storage->writeVerified($key, $stream, $size, $sha256, 'application/pdf');
+            } finally {
+                if (is_resource($stream)) {
+                    fclose($stream);
                 }
+            }
+
+            return ['pages' => $pages, 'file' => [
+                'logical_path' => $key, 'disk' => $this->storage->diskName(), 'object_key' => $key,
+                'original_name' => $pdf->filename($pdf->version), 'mime_type' => 'application/pdf',
+                'size' => $size, 'sha256' => $sha256, 'status' => StoredAttachment::STATUS_ATTACHED,
+            ]];
+        });
+    }
+
+    /**
+     * @param  list<StoredAttachment>  $files
+     * @param  Closure(string,int,int,string):array  $publish
+     */
+    public function merge(array $files, Closure $publish): array
+    {
+        if (! $files) {
+            throw new UnexpectedValueException('没有可合并的凭证。');
+        }
+        $bytes = array_sum(array_map(static fn (StoredAttachment $file): int => (int) $file->size, $files));
+
+        return $this->workspace->run(function (string $directory) use ($files, $publish): array {
+            $inputs = [];
+            foreach ($files as $file) {
                 $extension = match ($file->mime_type) {
                     'application/pdf' => 'pdf',
                     'image/jpeg' => 'jpg',
@@ -67,23 +101,10 @@ class VoucherPdfMerger
                 throw new RuntimeException('凭证合并服务暂不可用。');
             }
 
-            $key = ReimbursementVoucherPdf::storageKey($pdf->id);
             $size = filesize($path);
             $sha256 = hash_file('sha256', $path);
-            $stream = fopen($path, 'rb');
-            try {
-                $this->storage->writeVerified($key, $stream, $size, $sha256, 'application/pdf');
-            } finally {
-                if (is_resource($stream)) {
-                    fclose($stream);
-                }
-            }
 
-            return ['pages' => (int) $pages, 'file' => [
-                'logical_path' => $key, 'disk' => $this->storage->diskName(), 'object_key' => $key,
-                'original_name' => $pdf->filename($pdf->version), 'mime_type' => 'application/pdf',
-                'size' => $size, 'sha256' => $sha256, 'status' => StoredAttachment::STATUS_ATTACHED,
-            ]];
+            return $publish($path, (int) $pages, $size, $sha256);
         }, $bytes);
     }
 

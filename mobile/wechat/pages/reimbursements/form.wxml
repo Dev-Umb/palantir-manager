@@ -34,7 +34,7 @@
 <template name="reviewExpense">
  <view class="review-expense">
   <view class="row expense-info"><view class="grow"><view class="voucher-line"><text class="voucher-label {{row.voucherTone}}">{{row.voucher}}</text><text class="expense-purpose">{{row.description || '待填写说明'}}</text></view>
-   <view class="expense-meta">{{row.kind && row.kind!=='invoice'?'支付日期':'开票日期'}}：{{row.kind && row.kind!=='invoice'?row.payment_date || '未填写':row.invoice_date || '未填写'}}{{row.files.length?' · '+row.files[0].name:''}}</view></view><text class="draft-summary-money">{{row.amount?'¥'+row.amount:'待补金额'}}</text></view>
+   <view class="expense-meta draft-detail-meta"><text>{{row.kind && row.kind!=='invoice'?'支付日期':'开票日期'}}：{{row.kind && row.kind!=='invoice'?row.payment_date || '未填写':row.invoice_date || '未填写'}}</text><text wx:if="{{row.files.length}}">{{row.files[0].name}}</text></view></view><text class="draft-summary-money">{{row.amount?'¥'+row.amount:'待补金额'}}</text></view>
   <view wx:if="{{row.warning}}" class="expense-meta">{{row.warning}}</view>
   <view class="expense-links">
    <template wx:if="{{row.files.length===1}}" is="deleteInvoice" data="{{file:row.files[0]}}"/>
@@ -42,6 +42,17 @@
    <template wx:if="{{row.files.length===1}}" is="shareAttachment" data="{{file:row.files[0]}}"/>
    <view role="button" class="edit-link" data-i="{{row.rowIndex}}" bindtap="editExpense">修改金额/说明</view>
   </view>
+ </view>
+</template>
+<template name="draftPdfActions">
+ <view class="draft-pdf-row">
+  <text class="grow draft-pdf-meta">{{pdf.originalCount}} 份原件{{pdf.status==='ready'?' · '+pdf.pages+' 页':''}}</text>
+  <block wx:if="{{pdf.status==='ready'}}">
+   <button class="draft-pdf-button primary" aria-label="预览{{pdf.category}}合并 PDF" data-action="preview" data-category="{{pdf.category}}" bindtap="draftVoucher">预览合并 PDF</button>
+   <button class="draft-pdf-button" aria-label="下载或分享{{pdf.category}}合并 PDF" data-action="download" data-category="{{pdf.category}}" bindtap="draftVoucher">下载</button>
+  </block>
+  <block wx:elif="{{pdf.status==='failed'}}"><text class="draft-pdf-failed">合并失败，可查看原件</text><button class="text-button" bindtap="retryDraftVouchers">重试</button></block>
+  <text wx:else class="draft-pdf-meta">合并 PDF 生成中…</text>
  </view>
 </template>
 <navigation-bar title="{{stationDraft?'确认报销草稿':batchId?'核对报销草稿':'报销申请'}}" back="{{true}}" color="#182331" background="#ffffff"/><scroll-view scroll-y class="scrollarea" type="list"><approval-sms/><view wx:if="{{draftStatus}}" class="draft-save" bindtap="retryDraft">{{draftStatus}} · 仅自己可见</view><button wx:if="{{draftConflict}}" bindtap="reloadDraft">重新打开最新草稿</button><view class="oa form-space">
@@ -61,15 +72,28 @@
   </view>
  </view>
 </view>
-<view wx:if="{{batchId}}" class="box review-summary">
- <view class="heading">{{stationDraft?'发票站 · 费用汇总':'费用汇总与逐笔核对'}}（{{expenseGroups.length}} 大类 · {{groupedCount}} 笔）</view>
- <view class="review-tools"><view class="review-filter {{!nonstandardOnly?'active':''}}" role="button" data-filter="all" bindtap="filterExpenses">{{stationDraft?'按大类查看':'按大类核对'}}</view><view class="review-filter special {{nonstandardOnly?'active':''}}" role="button" data-filter="nonstandard" bindtap="filterExpenses">非标凭证（{{nonstandardRows.length}}）</view><view wx:if="{{!nonstandardOnly && expenseGroups.length}}" class="expand-all" role="button" bindtap="expandGroups">{{allExpanded?'全收起':'全展开'}}</view></view>
+<view wx:if="{{batchId || draftVouchers}}" class="box review-summary">
+ <view class="heading">{{stationDraft?'发票站 · 费用汇总':batchId?'费用汇总与逐笔核对':'费用汇总'}}（{{expenseGroups.length}} 大类 · {{groupedCount}} 笔）</view>
+ <view wx:if="{{batchId}}" class="review-tools"><view class="review-filter {{!nonstandardOnly?'active':''}}" role="button" data-filter="all" bindtap="filterExpenses">{{stationDraft?'按大类查看':'按大类核对'}}</view><view class="review-filter special {{nonstandardOnly?'active':''}}" role="button" data-filter="nonstandard" bindtap="filterExpenses">非标凭证（{{nonstandardRows.length}}）</view><view wx:if="{{!nonstandardOnly && expenseGroups.length}}" class="expand-all" role="button" bindtap="expandGroups">{{allExpanded?'全收起':'全展开'}}</view></view>
  <block wx:if="{{nonstandardOnly}}"><block wx:for="{{nonstandardRows}}" wx:for-item="row" wx:key="key"><template is="reviewExpense" data="{{row}}"/></block><view wx:if="{{!nonstandardRows.length}}" class="sub">暂无已核对的非标凭证</view></block>
- <block wx:else><view class="category-card" wx:for="{{expenseGroups}}" wx:for-item="group" wx:key="description">
-  <view class="category-toggle" role="button" data-category="{{group.description}}" bindtap="toggleGroup"><view class="row"><view class="category-name"><view class="category-dot" style="background:{{group.color}}"/><text>{{group.description}}</text><text class="expense-meta">{{group.count}} 笔</text></view><text class="group-total">{{group.pending===group.count?'待补金额':'¥'+group.total}}</text><image class="category-arrow {{group.open?'open':''}}" src="/assets/icons/chevronDown@3x.png"/></view>
+ <block wx:else>
+ <view wx:if="{{draftVouchers.hint}}" class="row"><text class="sub grow">{{draftVouchers.hint}}</text><button wx:if="{{draftVouchers.retry}}" class="text-button" bindtap="retryDraftVouchers">重试</button></view>
+ <view wx:if="{{draftVouchers && reviewRows.length}}" class="sub">合并件包含已保存的待核对原件，汇总金额只统计已核对费用。</view>
+ <view class="category-card" wx:for="{{expenseGroups}}" wx:for-item="group" wx:key="description">
+  <view wx:if="{{batchId}}" class="category-toggle" role="button" data-category="{{group.description}}" bindtap="toggleGroup"><view class="row"><view class="category-name"><view class="category-dot" style="background:{{group.color}}"/><text>{{group.description}}</text><text class="expense-meta">{{group.count}} 笔</text></view><text class="group-total">{{group.pending===group.count?'待补金额':'¥'+group.total}}</text><image class="category-arrow {{group.open?'open':''}}" src="/assets/icons/chevronDown@3x.png"/></view>
   </view>
-  <view wx:if="{{group.open}}" class="category-body"><block wx:for="{{group.rows}}" wx:for-item="idx" wx:key="*this"><template is="reviewExpense" data="{{row:rowViews[idx]}}"/></block></view>
- </view></block>
+  <view wx:else class="row manual-category">
+   <view class="category-name"><view class="category-dot" style="background:{{group.color}}"/><text>{{group.description}}</text><text class="expense-meta">{{group.count}} 笔</text></view>
+   <text class="group-total">{{group.pending===group.count?'待补金额':'¥'+group.total}}</text>
+  </view>
+  <template wx:if="{{draftVouchers.byCategory[group.description]}}" is="draftPdfActions" data="{{pdf:draftVouchers.byCategory[group.description]}}"/>
+  <view wx:if="{{batchId && group.open}}" class="category-body"><block wx:for="{{group.rows}}" wx:for-item="idx" wx:key="*this"><template is="reviewExpense" data="{{row:rowViews[idx]}}"/></block></view>
+ </view>
+ <view class="category-card" wx:for="{{draftVouchers.unreviewed}}" wx:for-item="pdf" wx:key="category">
+  <view class="row manual-category"><text class="category-name">{{pdf.category}}</text><text class="expense-meta">{{pdf.count}} 笔待核对</text></view>
+  <template is="draftPdfActions" data="{{pdf}}"/>
+ </view>
+ </block>
 </view>
 <view class="{{batchId?'batch-expense-tools':'box'}}">
  <view wx:if="{{batchId}}" class="batch-expense-actions">

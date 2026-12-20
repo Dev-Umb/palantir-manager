@@ -5,14 +5,18 @@ namespace App\Console\Commands;
 use App\Actions\InvoiceStationService;
 use App\Actions\InvoiceStationUploads;
 use App\Actions\ReimbursementBatchService;
+use App\Jobs\BuildDraftVoucherPdf;
 use App\Jobs\BuildReimbursementVoucherPdf;
 use App\Jobs\NotifyReimbursementDraftsReady;
 use App\Models\InvoiceStationItem;
 use App\Models\ReimbursementBatch;
 use App\Models\ReimbursementBatchFile;
+use App\Models\ReimbursementDraftVoucherPdf;
 use App\Models\ReimbursementVoucherPdf;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 class ReconcileReimbursementBatches extends Command
 {
@@ -24,6 +28,7 @@ class ReconcileReimbursementBatches extends Command
     {
         $staleFiles = ReimbursementBatchFile::where('status', 'processing')->where('updated_at', '<', now()->subMinutes(config('reimbursements.stale_minutes')));
         $queue = config('queue.connections.invoice_batches');
+        $this->reconcileDraftPdfs($queue);
         ReimbursementVoucherPdf::where('status', 'pending')->where('updated_at', '<', now()->subMinutes(config('reimbursements.stale_minutes')))
             ->select('id')->eachById(function (ReimbursementVoucherPdf $pdf) use ($queue): void {
                 if (! DB::connection($queue['connection'])->table($queue['table'])
@@ -70,5 +75,29 @@ class ReconcileReimbursementBatches extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    private function reconcileDraftPdfs(array $queue): void
+    {
+        $cutoff = now()->subHours(ReimbursementDraftVoucherPdf::LIFETIME_HOURS);
+        ReimbursementDraftVoucherPdf::where('updated_at', '<=', $cutoff)
+            ->orWhereDoesntHave('draft', fn ($query) => $query->whereNull('version_id'))
+            ->eachById(fn (ReimbursementDraftVoucherPdf $pdf) => $pdf->discard());
+        ReimbursementDraftVoucherPdf::where('status', 'pending')->where('updated_at', '<', now()->subMinutes(config('reimbursements.stale_minutes')))
+            ->select('id')->eachById(function (ReimbursementDraftVoucherPdf $pdf) use ($queue): void {
+                if (! DB::connection($queue['connection'])->table($queue['table'])
+                    ->where('queue', $queue['queue'])->whereLike('payload', '%'.$pdf->id.'%')->exists()) {
+                    BuildDraftVoucherPdf::dispatch($pdf->id);
+                }
+            });
+
+        $disk = Storage::disk('local');
+        foreach ($disk->files(ReimbursementDraftVoucherPdf::DIRECTORY) as $key) {
+            $id = pathinfo($key, PATHINFO_FILENAME);
+            if (Str::isUuid($id) && str_ends_with($key, '.pdf') && $disk->exists($key)
+                && $disk->lastModified($key) < $cutoff->timestamp && ! ReimbursementDraftVoucherPdf::whereKey($id)->exists()) {
+                $disk->delete($key);
+            }
+        }
     }
 }

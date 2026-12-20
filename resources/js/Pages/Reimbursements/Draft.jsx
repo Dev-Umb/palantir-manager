@@ -1,7 +1,7 @@
 import { Head, Link } from '@inertiajs/react';
 import Layout from '../../Components/Layout';
 import { ExpenseMetadata, reviewCount } from './ExpenseMetadata';
-import { ExpenseTotals } from './ExpenseTotals';
+import DraftExpenseTotals from './DraftExpenseTotals';
 
 const evidenceLabels = { queued: '等待识别', processing: '识别中', completed: '已识别', attention: '待核对', failed: '识别失败', reviewed: '已手工核对' };
 
@@ -19,7 +19,7 @@ export default function Draft({ draft, can_submit = false }) {
             <p>报销类型：{p.type || '未填写'}</p>
             <p className="oa-note">报销说明：{p.note || '未填写'}</p>
             {draft.batch_issues?.map((issue, index) => <p key={index} className="oa-form-error">{issue}</p>)}
-            <ExpenseTotals items={p.items} />
+            <DraftExpenseTotals draft={draft} items={p.items} enabled={can_submit} />
             {p.items.map((item, index) => <section key={index} className="oa-panel">
                 <h2>费用 {index + 1}</h2>
                 <p>金额：{item.amount || '未填写'}</p>

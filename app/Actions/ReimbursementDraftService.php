@@ -136,7 +136,7 @@ class ReimbursementDraftService
         return $record;
     }
 
-    public function present(ReimbursementDraft $draft): array
+    public function present(ReimbursementDraft $draft, bool $includeVoucherUrl = true): array
     {
         $payload = $draft->payload;
         $ids = $draft->attachmentIds();
@@ -164,6 +164,8 @@ class ReimbursementDraftService
         $batchPendingReview = $draft->batch_id ? ReimbursementBatchFile::where('draft_id', $draft->id)->whereIn('upload_id', $ids)
             ->whereIn('status', ['recognized', 'failed'])->awaitingReview()->count() : 0;
 
-        return ['batch_source' => $batchSource, 'manual_review_count' => $manualCount, 'unread' => $draft->batch_id !== null && $draft->viewed_at === null, 'batch_issues' => $batchIssues, 'batch_id' => $draft->batch_id, 'batch_pending_review' => $batchPendingReview, 'source_version_id' => empty($payload['reimbursement_id']) ? null : ReimbursementVersion::where('reimbursement_id', $payload['reimbursement_id'])->where('number', $payload['expected_version'])->value('id'), 'id' => $draft->id, 'revision' => $draft->revision, 'payload' => $payload, 'updated_at' => $draft->updated_at->toISOString(), 'url' => route('reimbursements.drafts.show', $draft->id, false)];
+        return [
+            ...($includeVoucherUrl ? ['voucher_pdfs_url' => route('reimbursements.drafts.voucher-pdfs.prepare', $draft, false)] : []),
+            'batch_source' => $batchSource, 'manual_review_count' => $manualCount, 'unread' => $draft->batch_id !== null && $draft->viewed_at === null, 'batch_issues' => $batchIssues, 'batch_id' => $draft->batch_id, 'batch_pending_review' => $batchPendingReview, 'source_version_id' => empty($payload['reimbursement_id']) ? null : ReimbursementVersion::where('reimbursement_id', $payload['reimbursement_id'])->where('number', $payload['expected_version'])->value('id'), 'id' => $draft->id, 'revision' => $draft->revision, 'payload' => $payload, 'updated_at' => $draft->updated_at->toISOString(), 'url' => route('reimbursements.drafts.show', $draft->id, false)];
     }
 }

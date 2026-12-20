@@ -32,7 +32,9 @@ function cookieFor(pathname) {
   return cookies.filter(c => c.expires > Date.now() && (pathname === c.path || pathname.startsWith(c.path.endsWith('/') ? c.path : c.path + '/'))).sort((a,b)=>b.path.length-a.path.length).map(c=>c.name+'='+c.value).join('; ');
 }
 function downloadVoucherPdf(path, filePath) {
-  if (!/^\/reimbursements\/versions\/\d+\/voucher-pdfs\/[a-f0-9-]+(?:\?inline=1)?$/i.test(path)) throw Error('合并件地址无效');
+  const version = /^\/reimbursements\/versions\/\d+\/voucher-pdfs\/[a-f0-9-]+(?:\?inline=1)?$/i;
+  const draft = /^\/reimbursements\/drafts\/[a-f0-9-]{36}\/voucher-pdfs\/[a-f0-9-]{36}\?revision=[1-9]\d*(?:&inline=1)?$/i;
+  if (!version.test(path) && !draft.test(path)) throw Error('合并件地址无效');
   const epoch=generation, cookie=cookieFor(path.split('?')[0]);
   return new Promise((resolve,reject) => wx.downloadFile({
     url:url(path), filePath, timeout:120000, header:{Accept:'application/json', ...(cookie ? {Cookie:cookie} : {})},
