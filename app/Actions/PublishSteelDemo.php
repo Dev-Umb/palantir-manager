@@ -21,8 +21,7 @@ class PublishSteelDemo
         $disk = Storage::disk('demo_tos');
         $started = false;
         try {
-            $files = $this->files($zip);
-            $entry = $this->entry(array_keys($files));
+            [$entry, $files] = $this->publication($this->files($zip));
             $size = $files[$entry];
             unset($files[$entry]);
             $files[$entry] = $size;
@@ -99,21 +98,33 @@ class PublishSteelDemo
         return $files;
     }
 
-    /** @param list<string> $names */
-    private function entry(array $names): string
+    /**
+     * @param  array<string,int>  $files
+     * @return array{string, array<string,int>}
+     */
+    private function publication(array $files): array
     {
-        if (in_array('index.html', $names, true)) {
-            return 'index.html';
+        if (isset($files['index.html'])) {
+            return ['index.html', $files];
         }
+        $names = array_keys($files);
+        $root = explode('/', $names[0] ?? '')[0].'/';
+        if (isset($files[$root.'index.html']) && array_all($names, fn ($name) => str_starts_with($name, $root))) {
+            return [$root.'index.html', $files];
+        }
+
+        $builds = array_values(preg_grep('~^(?:[^/]+/)?web/dist/index\.html$~', $names));
+        if (count($builds) === 1) {
+            $directory = dirname($builds[0]).'/';
+
+            return [$builds[0], array_filter($files, fn (string $path): bool => str_starts_with($path, $directory), ARRAY_FILTER_USE_KEY)];
+        }
+
         $html = array_values(preg_grep('/\.html?$/i', $names));
         if (count($html) === 1) {
-            return $html[0];
+            return [$html[0], $files];
         }
-        $root = explode('/', $names[0] ?? '')[0];
-        if (in_array($root.'/index.html', $html, true) && array_all($names, fn ($name) => str_starts_with($name, $root.'/'))) {
-            return $root.'/index.html';
-        }
-        throw $this->invalid('请在根目录放置 index.html，或仅保留一个 HTML 入口。');
+        throw $this->invalid('请在根目录放置 index.html，提供唯一的 web/dist/index.html，或仅保留一个 HTML 入口。');
     }
 
     private function invalid(string $message): ValidationException

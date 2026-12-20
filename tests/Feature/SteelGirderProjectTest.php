@@ -83,6 +83,72 @@ class SteelGirderProjectTest extends TestCase
         $this->get('/steel-girder-projects/workspace')->assertOk()->assertSee('服务器', false)->assertDontSee('indexedDB.open', false);
     }
 
+    /** @param  array<string,string>  $files */
+    private function demoPackage(array $files): UploadedFile
+    {
+        $package = UploadedFile::fake()->create('工程.zip');
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($package->getRealPath(), ZipArchive::OVERWRITE));
+        foreach ($files as $path => $contents) {
+            $zip->addFromString($path, $contents);
+        }
+        $this->assertTrue($zip->close());
+
+        return $package;
+    }
+
+    public function test_large_project_only_publishes_the_web_build_and_preserves_the_previous_version(): void
+    {
+        Storage::fake('demo_tos');
+        $url = '/steel-girder-projects/demos';
+        $this->actingAs($this->user())->get($url)->assertInertia(fn (Assert $page) => $page->where('packageLimitMiB', 512));
+        $this->post($url, ['package' => $this->demoPackage(['demo/index.html' => 'old', 'demo/guide.html' => 'guide'])])->assertRedirect();
+        $old = DB::table('steel_demo_deployments')->sole();
+        $this->get($url.'/'.$old->site_id)->assertInertia(fn (Assert $page) => $page->where('packageLimitMiB', 512));
+        $package = $this->demoPackage([
+            'Bridge/打开工程.html' => 'local',
+            'Bridge/upload/方案.docx' => 'private',
+            'Bridge/web/aerial/dist/index.html' => 'earlier version',
+            'Bridge/web/dist-old/notes.txt' => 'private',
+            'Bridge/web/dist/index.html' => 'new',
+            'Bridge/web/dist/bridge.html' => 'offline',
+            'Bridge/web/dist/data/model.wasm' => 'model',
+        ])->size(512 * 1024);
+        $this->post($url, ['site_id' => $old->site_id, 'package' => $package])->assertSessionHasNoErrors()->assertRedirect($url.'/'.$old->site_id);
+        $new = DB::table('steel_demo_deployments')->where('version', 2)->sole();
+        $prefix = 'd/'.$new->id.'/Bridge/web/dist/';
+        $this->get('/s/'.$old->site_id)->assertRedirect('https://site.umb.ink/'.$prefix.'index.html');
+        $disk = Storage::disk('demo_tos');
+        $this->assertEqualsCanonicalizing([$prefix.'index.html', $prefix.'bridge.html', $prefix.'data/model.wasm'], $disk->allFiles('d/'.$new->id));
+        $disk->assertExists('d/'.$old->id.'/demo/guide.html');
+        $this->post($url.'/'.$old->id.'/promote')->assertRedirect();
+        $this->get('/s/'.$old->site_id)->assertRedirect($old->url);
+    }
+
+    public function test_oversized_ambiguous_and_unsafe_projects_never_replace_the_live_demo(): void
+    {
+        Storage::fake('demo_tos');
+        $url = '/steel-girder-projects/demos';
+        $this->actingAs($this->user())->post($url, ['package' => $this->demoPackage([
+            'index.html' => 'home', 'web/dist/index.html' => 'nested',
+        ])])->assertRedirect();
+        $old = DB::table('steel_demo_deployments')->sole();
+        $this->assertSame('https://site.umb.ink/d/'.$old->id.'/index.html', $old->url);
+        $this->post($url, ['site_id' => $old->site_id, 'package' => UploadedFile::fake()->create('large.zip', 512 * 1024 + 1)])
+            ->assertSessionHasErrors('package');
+        $this->assertDatabaseCount('steel_demo_deployments', 1);
+        foreach ([
+            ['web/dist/index.html' => 'demo', 'source/../escape' => 'invalid'],
+            ['a/web/dist/index.html' => 'first', 'b/web/dist/index.html' => 'second'],
+            ['a.html' => 'first', 'b.html' => 'second'],
+        ] as $files) {
+            $this->post($url, ['site_id' => $old->site_id, 'package' => $this->demoPackage($files)])->assertRedirect($url.'/'.$old->site_id);
+            $this->get('/s/'.$old->site_id)->assertRedirect($old->url);
+        }
+        $this->assertSame(3, DB::table('steel_demo_deployments')->where('status', 'failed')->count());
+        $this->assertCount(2, Storage::disk('demo_tos')->allFiles());
+    }
+
     public function test_manager_publishes_zip_and_guest_cannot_manage_deployments(): void
     {
         Storage::fake('demo_tos');
