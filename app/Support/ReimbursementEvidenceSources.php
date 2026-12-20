@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Models\ReimbursementUpload;
 use App\Models\ReimbursementVersion;
+use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
 
 class ReimbursementEvidenceSources
@@ -19,6 +20,17 @@ class ReimbursementEvidenceSources
 
         $uploads = ReimbursementUpload::where('reimbursement_id', $version->reimbursement_id)
             ->whereKey($sourceIds->all())->get(['id', 'evidence_result'])->keyBy('id');
+
+        return $this->withRecognizedItems($items, $uploads);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $items
+     * @param  Collection<string, ReimbursementUpload>  $uploads
+     * @return list<array<string, mixed>>
+     */
+    public function withRecognizedItems(array $items, Collection $uploads): array
+    {
         foreach ($items as $index => $item) {
             $source = $item['evidence_source'] ?? null;
             if ($source && ($upload = $uploads->get($source['upload_id']))) {

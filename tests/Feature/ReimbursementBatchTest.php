@@ -63,6 +63,27 @@ class ReimbursementBatchTest extends TestCase
         return ReimbursementBatchFile::factory()->create(['batch_id' => $batch->id, 'status' => 'recognized', 'upload_id' => $upload->id, 'reviewed' => $reviewed, 'result' => ['type' => $type, 'amount' => '100.01', 'invoice_date' => '2026-10-29', 'description' => '测试发票'], 'issues' => $reviewed ? [] : ['请核对']]);
     }
 
+    public function test_batch_draft_vouchers_preserve_review_flags_and_include_saved_originals_only(): void
+    {
+        $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);
+        $first = $this->recognized($batch, reviewed: false);
+        $this->recognized($batch);
+        app(ReimbursementBatchService::class)->finish($batch);
+        $draft = ReimbursementDraft::where('batch_id', $batch->id)->sole();
+        $url = '/reimbursements/drafts/'.$draft->id;
+        $before = $this->actingAs($this->owner)->getJson($url)->assertOk()->json('draft');
+        $this->postJson($before['voucher_pdfs_url'], ['revision' => $draft->revision])->assertOk()
+            ->assertJsonPath('voucher_pdfs.0.status', 'failed')->assertJsonMissingPath('voucher_pdfs.0.download_url');
+        StoredAttachment::whereKey(ReimbursementUpload::whereKey($draft->attachmentIds())->pluck('stored_attachment_id')->all())
+            ->update(['status' => StoredAttachment::STATUS_ATTACHED]);
+        $this->postJson($before['voucher_pdfs_url'], ['revision' => $draft->revision])->assertOk()
+            ->assertJsonCount(1, 'voucher_pdfs')->assertJsonPath('voucher_pdfs.0.original_count', 2)
+            ->assertJsonPath('voucher_pdfs.0.status', 'pending');
+        $this->assertSame($before, $this->getJson($url)->assertOk()->json('draft'));
+        $this->assertFalse($first->refresh()->reviewed);
+        $this->assertDatabaseCount('reimbursement_versions', 0);
+    }
+
     public function test_deleted_batch_draft_stays_deleted_and_keeps_invoice_links(): void
     {
         $batch = ReimbursementBatch::factory()->create(['user_id' => $this->owner->id, 'status' => 'processing']);

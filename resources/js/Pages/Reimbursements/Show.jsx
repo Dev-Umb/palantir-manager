@@ -1,61 +1,12 @@
 import { Head, Link } from '@inertiajs/react';
-import { Check, Download, Undo2 } from 'lucide-react';
+import { Check, Undo2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import Layout from '../../Components/Layout';
-import { useDialogFocus } from '../../Components/useDialogFocus';
+import { downloadBlob, Preview, readFile } from './ReimbursementFilePreview';
 import { request, money, Status } from './shared';
 import { ExpenseDetails } from './ExpenseDetails';
 import { useVoucherPdfUpdates } from './useVoucherPdfUpdates';
 
-async function readFile(url, expectedSize) {
-    const response = await request(url);
-    const blob = await response.blob();
-    if (expectedSize && blob.size !== expectedSize) throw new Error('合并件下载不完整，请重试或查看原件。');
-    return blob;
-}
-
-function Preview({ file, close }) {
-    const panel = useRef(null);
-    const [url, setUrl] = useState(''); const [error, setError] = useState('');
-    const [reader, setReader] = useState(null);
-    const useReader = file.merged || (file.grouped && file.mime === 'application/pdf');
-    const Pdf = reader?.Pdf;
-    useDialogFocus(true, panel);
-    useEffect(() => {
-        let active = true;
-        let blobUrl;
-        readFile(file.preview_url, file.merged && file.size).then(async blob => {
-            if (!active) return;
-            blobUrl = URL.createObjectURL(blob);
-            setUrl(blobUrl);
-            if (useReader) {
-                try {
-                    const [{ default: Pdf }, buffer] = await Promise.all([import('../../Components/PdfAttachment'), blob.arrayBuffer()]);
-                    if (active) setReader({ Pdf, data: new Uint8Array(buffer) });
-                } catch {
-                    if (active) setError('PDF 预览加载失败，请重试或下载文件。');
-                }
-            }
-        }).catch(e => { if (active) setError(e.message); });
-        return () => {
-            active = false;
-            if (blobUrl) URL.revokeObjectURL(blobUrl);
-        };
-    }, [file.preview_url, file.merged, file.size, useReader]);
-    return <div className="oa-overlay" onClick={close}>
-        <section ref={panel} className="oa-preview" role="dialog" aria-modal="true" aria-label={file.merged ? '合并凭证预览' : '发票预览'}
-            onClick={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Escape') close(); }}>
-            <header className="oa-head">
-                <strong>{file.name}</strong>
-                {useReader && url && <a href={url} download={file.name}><Download size={16} />下载 PDF</a>}
-                <button onClick={close}>关闭</button>
-            </header>
-            {error ? <p role="alert">{error}</p> : !url || (useReader && !Pdf) ? <p>加载中…</p>
-                : Pdf ? <div className="attachment-reader"><Pdf data={reader.data} onError={setError} /></div>
-                : file.mime === 'application/pdf' ? <iframe title={file.name} src={url} /> : <img alt={file.name} src={url} />}
-        </section>
-    </div>;
-}
 export default function Show(props) {
     return <VersionDetails key={props.record.id} {...props} />;
 }
@@ -109,7 +60,7 @@ function VersionDetails({ record, approval_ui = false, approval_view = false }) 
     }
     async function download(url, name, expectedSize) {
         if (lock.current) return; lock.current = true; setBusy(true); setMessage('正在准备下载…');
-        try { const blob = await readFile(url, expectedSize); const target = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = target; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(target), 10000); setMessage('已发起下载，请查看浏览器下载记录。'); }
+        try { const blob = await readFile(url, expectedSize); downloadBlob(blob, name); setMessage('已发起下载，请查看浏览器下载记录。'); }
         catch (e) { setMessage(e.message); } finally { lock.current = false; setBusy(false); }
     }
     return <Layout hideHeader><Head title={r.title} /><main className="oa oa-detail"><header className="oa-head"><div><Link href={approval_ui || approval_view ? "/reimbursements?workspace=approval" : "/reimbursements"}>← 报销清单</Link><h1>{r.title}</h1><span>BX-{r.reimbursement_id} · V{r.number}</span></div><Status value={r.status} /></header>

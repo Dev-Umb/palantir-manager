@@ -53,3 +53,37 @@ Reimbursement owners and assigned administrator approvers SHALL be able to previ
 #### Scenario: Legacy views
 - **WHEN** a user views an old version without generated PDFs or an older client
 - **THEN** the original item details, individual preview and download, full originals list, ZIP and decision boundaries remain unchanged
+
+### Requirement: Private draft voucher review before submission
+The owner SHALL be able to preview and download category PDFs for a saved reimbursement draft on Web and WeChat before submission. The system MUST keep these temporary outputs separate from submitted versions and original attachments.
+
+#### Scenario: Saved personal draft
+- **WHEN** the owner opens a saved manual, batch, invoice-station, withdrawal or resubmission draft or finishes saving edits
+- **THEN** each nonempty category is prepared asynchronously using submission grouping and original order, without creating an approval, changing manual review or blocking editing and submission
+
+#### Scenario: One summary per draft
+- **WHEN** a saved draft has category PDFs
+- **THEN** each category in the expense summary shows its PDF actions even when collapsed, without a second group of voucher cards, while preserving category amounts, detail expansion and nonstandard filtering. Pending review originals remain accessible without counting them as reviewed expenses.
+
+#### Scenario: Edits and concurrent responses
+- **WHEN** edits are unsaved, a save conflicts, the account changes, or the client receives a stale result
+- **THEN** the client discards stale actions and the server rejects old revisions, other owners, restricted roles, mismatched files and deleted, submitted or invalidated drafts
+
+#### Scenario: Reuse, invalidation and expiry
+- **WHEN** an unchanged category is requested again or the originals or their order change
+- **THEN** reuse the matching verified content, replace changed categories only, discard obsolete worker results and expire private temporary files without deleting any originals
+
+#### Scenario: Draft conversion failure
+- **WHEN** one category cannot be fully verified or merged
+- **THEN** report the problem for that category and keep other categories, individual originals and the existing approval submission rules usable
+
+### Requirement: Rejected version backfill
+The system SHALL backfill missing category PDFs for previously rejected reimbursement versions using only their submitted snapshots and the existing protected version workflow.
+
+#### Scenario: Review and replay
+- **WHEN** an operator previews the backfill and then applies it one or more times
+- **THEN** the preview writes nothing and execution queues only missing nonempty categories on rejected versions without overwriting existing outputs or touching other statuses, decisions, originals, amounts, notifications or resubmissions
+
+#### Scenario: Older pending version is rejected later
+- **WHEN** an older unprocessed version is subsequently rejected
+- **THEN** missing category PDFs become available under the same owner and assigned approver access rules

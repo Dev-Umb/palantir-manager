@@ -4,7 +4,6 @@ namespace Tests\Feature;
 
 use App\Actions\ReimbursementService;
 use App\Jobs\BuildReimbursementVoucherPdf;
-use App\Models\Permission;
 use App\Models\ReimbursementUpload;
 use App\Models\ReimbursementVersion;
 use App\Models\ReimbursementVoucherPdf;
@@ -13,25 +12,24 @@ use App\Models\Role;
 use App\Models\StoredAttachment;
 use App\Models\User;
 use App\Support\BusinessFileStorage;
-use App\Support\InvoiceMemoryWorkspace;
 use App\Support\VoucherPdfMerger;
 use Database\Seeders\ReimbursementVoucherPdfSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use RuntimeException;
+use Tests\ReimbursementVoucherFixtures;
 use Tests\TestCase;
 use ZipArchive;
 
 class ReimbursementVoucherPdfTest extends TestCase
 {
-    use RefreshDatabase;
+    use RefreshDatabase, ReimbursementVoucherFixtures;
 
     private User $owner;
 
@@ -56,26 +54,6 @@ class ReimbursementVoucherPdfTest extends TestCase
         ]]);
     }
 
-    private function role(string $name, string $action): Role
-    {
-        $role = Role::firstOrCreate(['name' => $name], ['label' => $name]);
-        $permission = Permission::firstOrCreate(['key' => 'reimbursements.'.$action],
-            ['module' => 'reimbursements', 'action' => $action, 'label' => $action]);
-        $role->permissions()->syncWithoutDetaching([$permission->id]);
-
-        return $role;
-    }
-
-    private function upload(string $bytes = '%PDF-test', string $mime = 'application/pdf'): ReimbursementUpload
-    {
-        $name = match ($mime) {
-            'image/png' => '凭证.png', 'image/jpeg' => '凭证.jpg', default => '同名原件.pdf',
-        };
-        $stored = app(BusinessFileStorage::class)->storeBytes('attachments/'.Str::uuid(), $bytes, $name, $mime);
-
-        return ReimbursementUpload::factory()->create(['user_id' => $this->owner->id, 'stored_attachment_id' => $stored->id]);
-    }
-
     private function input(array $items): array
     {
         return [
@@ -88,19 +66,6 @@ class ReimbursementVoucherPdfTest extends TestCase
     {
         return $this->actingAs($this->owner)->postJson('/reimbursements', $input)
             ->assertCreated()->assertJsonMissingPath('record.voucher_pdfs')->json('record');
-    }
-
-    private function useTemporaryWorkspace(): void
-    {
-        $this->mock(InvoiceMemoryWorkspace::class)->shouldReceive('run')->andReturnUsing(function (callable $callback): mixed {
-            $dir = Storage::disk('local')->path('job-'.Str::uuid());
-            File::makeDirectory($dir, 0700);
-            try {
-                return $callback($dir);
-            } finally {
-                File::deleteDirectory($dir);
-            }
-        });
     }
 
     public function test_only_committed_versions_enqueue_once_per_nonempty_category_and_replay_does_not_change_totals(): void
@@ -339,6 +304,7 @@ class ReimbursementVoucherPdfTest extends TestCase
     {
         $row = ['description' => '住宿', 'attachments' => [['id' => (string) Str::uuid()]]];
         $demo = ReimbursementVersion::factory()->create(['title' => ReimbursementVoucherPdfSeeder::PREFIX.'差旅', 'items' => [$row]]);
+        $another = ReimbursementVersion::factory()->create(['title' => ReimbursementVoucherPdfSeeder::PREFIX.'住宿', 'items' => [$row]]);
         $old = ReimbursementVersion::factory()->create(['items' => [$row]]);
         foreach ([$demo, $old] as $version) {
             DB::table('reimbursement_access')->insert(['version_id' => $version->id, 'user_id' => $this->approver->id, 'kind' => 'approver']);
@@ -348,8 +314,8 @@ class ReimbursementVoucherPdfTest extends TestCase
         Queue::assertNotPushed(BuildReimbursementVoucherPdf::class);
         $this->seed(ReimbursementVoucherPdfSeeder::class);
         $this->seed(ReimbursementVoucherPdfSeeder::class);
-        $this->assertSame($demo->id, ReimbursementVoucherPdf::sole()->version_id);
-        Queue::assertPushed(BuildReimbursementVoucherPdf::class, 1);
+        $this->assertSame([$demo->id, $another->id], ReimbursementVoucherPdf::orderBy('version_id')->pluck('version_id')->all());
+        Queue::assertPushed(BuildReimbursementVoucherPdf::class, 2);
     }
 
     public function test_unverified_sources_and_exhausted_retries_never_publish_partial_files_or_change_approval(): void
@@ -387,28 +353,63 @@ class ReimbursementVoucherPdfTest extends TestCase
             ->assertOk()->assertJsonPath('record.status', 'rejected');
     }
 
-    private function prepareDocuments(): void
+    public function test_rejected_backfill_is_previewable_repeatable_and_only_fills_missing_categories_in_each_snapshot(): void
     {
-        $this->useTemporaryWorkspace();
+        $this->prepareDocuments();
         $disk = Storage::disk('local');
-        $fixtures = Process::path($disk->path(''))->run(['python3', '-c', <<<'PYTHON'
-from importlib.util import find_spec
-from shutil import which
-if not find_spec('PIL') or not all(which(tool) for tool in ('pdfinfo', 'pdfunite', 'pdftoppm')):
-    raise SystemExit(77)
-from PIL import Image
-red = Image.new('RGB', (80, 50), 'red')
-red.save('two.pdf', save_all=True, append_images=[Image.new('RGB', (80, 50), 'green')])
-photo = Image.new('RGB', (80, 50), 'blue')
-orientation = photo.getexif()
-orientation[274] = 6
-photo.save('photo.jpg', exif=orientation)
-Image.new('RGBA', (60, 80), (0, 0, 0, 0)).save('transparent.png')
-PYTHON]);
-        if (in_array($fixtures->exitCode(), [77, 127], true)) {
-            $this->markTestSkipped('Local PDF integration requires Poppler and Python Pillow.');
+        $fuel = $this->upload($disk->get('two.pdf'));
+        $hotel = $this->upload($disk->get('photo.jpg'), 'image/jpeg');
+        $record = $this->submit($this->input([
+            ['description' => '燃油费', 'attachments' => [$fuel->id]],
+            ['description' => '住宿费', 'attachments' => [$hotel->id]],
+        ]));
+        $version = ReimbursementVersion::findOrFail($record['id']);
+        $this->actingAs($this->approver)->postJson($record['url'].'/decision',
+            ['node_index' => 0, 'decision' => 'reject', 'note' => '请核对'])
+            ->assertOk()->assertJsonPath('record.status', 'rejected');
+        $version->refresh();
+        $kept = ReimbursementVoucherPdf::where('category', '住宿费')->firstOrFail();
+        ReimbursementVoucherPdf::where('category', '加油费')->delete();
+        foreach (['pending', 'approved', 'withdrawn'] as $status) {
+            ReimbursementVersion::factory()->create(['status' => $status, 'items' => $version->items]);
         }
-        $this->assertTrue($fixtures->successful(), $fixtures->errorOutput());
+        $second = ReimbursementVersion::factory()->create(['status' => 'rejected', 'items' => [
+            ['description' => '交通费', 'attachments' => []],
+            ['description' => '住宿费', 'attachments' => [['id' => (string) Str::uuid()]]],
+        ]]);
+        $before = $version->getRawOriginal();
+        $notices = DB::table('reimbursement_notices')->count();
+        Queue::fake([BuildReimbursementVoucherPdf::class]);
+        $command = 'reimbursements:backfill-rejected-vouchers';
+        $this->artisan($command)->expectsOutput('dry-run rejected=2 affected=2 missing=2')->assertSuccessful();
+        Queue::assertNothingPushed();
+        $this->assertDatabaseCount('reimbursement_voucher_pdfs', 1);
+        $this->artisan($command, ['--apply' => true])->expectsOutput('applied rejected=2 affected=2 missing=2')->assertSuccessful();
+        $this->artisan($command, ['--apply' => true])->expectsOutput('applied rejected=2 affected=0 missing=0')->assertSuccessful();
+        Queue::assertPushed(BuildReimbursementVoucherPdf::class, 2);
+        $this->assertDatabaseCount('reimbursement_voucher_pdfs', 3);
+        $this->assertSame($kept->getRawOriginal(), $kept->fresh()->getRawOriginal());
+        $this->assertSame([1], ReimbursementVoucherPdf::where('version_id', $second->id)->sole()->item_indexes);
+        $pdf = ReimbursementVoucherPdf::where('version_id', $version->id)->where('category', '加油费')->sole();
+        app()->call([new BuildReimbursementVoucherPdf($pdf->id), 'handle']);
+        foreach ([$this->owner, $this->approver] as $user) {
+            $this->actingAs($user)->get($record['url'].'/voucher-pdfs/'.$pdf->id)->assertOk()->assertStreamedContent($disk->get('two.pdf'));
+        }
+        $this->assertSame($before, $version->fresh()->getRawOriginal());
+        $this->assertDatabaseCount('reimbursement_notices', $notices);
+    }
+
+    public function test_rejecting_a_legacy_pending_version_prepares_its_missing_vouchers(): void
+    {
+        $upload = $this->upload();
+        $record = $this->submit($this->input([['description' => '汽油', 'attachments' => [$upload->id]]]));
+        ReimbursementVoucherPdf::where('version_id', $record['id'])->delete();
+        Queue::fake([BuildReimbursementVoucherPdf::class]);
+        $this->actingAs($this->approver)->postJson($record['url'].'/decision',
+            ['node_index' => 0, 'decision' => 'reject', 'note' => '核对'])
+            ->assertOk()->assertJsonPath('record.status', 'rejected');
+        Queue::assertPushed(BuildReimbursementVoucherPdf::class, 1);
+        $this->assertDatabaseHas('reimbursement_voucher_pdfs', ['version_id' => $record['id'], 'category' => '加油费']);
     }
 
     public function test_five_hundred_originals_are_merged_in_bounded_groups_without_losing_pages(): void

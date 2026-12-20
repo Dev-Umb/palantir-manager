@@ -14,25 +14,46 @@ class ReimbursementVoucherPdfs
 {
     public function __construct(private ReimbursementExpenseCategory $categories, private ReimbursementEvidenceSources $sources) {}
 
-    public function enqueue(ReimbursementVersion $version): void
+    /**
+     * @param  list<array<string,mixed>>  $items
+     * @return array<string,array{rows:list<int>,files:array<string,true>}>
+     */
+    public function groups(array $items): array
     {
         $groups = [];
-        foreach ($this->sources->withRecognizedExpenses($version) as $index => $item) {
+        foreach ($items as $index => $item) {
             $category = $this->categories->resolve($item);
             $groups[$category]['rows'][] = $index;
             foreach ($item['attachments'] as $file) {
-                $groups[$category]['files'][$file['id']] = true;
+                $groups[$category]['files'][is_array($file) ? $file['id'] : $file] = true;
             }
         }
 
-        foreach ($groups as $category => $group) {
-            if (empty($group['files'])) {
-                continue;
-            }
-            $pdf = ReimbursementVoucherPdf::create([
+        return array_filter($groups, static fn (array $group): bool => ! empty($group['files']));
+    }
+
+    /** @return array<string,array{rows:list<int>,files:array<string,true>}> */
+    public function missingGroups(ReimbursementVersion $version): array
+    {
+        $groups = $this->groups($this->sources->withRecognizedExpenses($version));
+        $existing = ReimbursementVoucherPdf::where('version_id', $version->id)->pluck('category')->all();
+
+        return array_diff_key($groups, array_flip($existing));
+    }
+
+    public function enqueue(ReimbursementVersion $version): int
+    {
+        $created = 0;
+        foreach ($this->missingGroups($version) as $category => $group) {
+            $pdf = ReimbursementVoucherPdf::firstOrCreate([
                 'version_id' => $version->id, 'category' => $category,
+            ], [
                 'item_indexes' => $group['rows'], 'original_count' => count($group['files']),
             ]);
+            if (! $pdf->wasRecentlyCreated) {
+                continue;
+            }
+            $created++;
             DB::afterCommit(static function () use ($pdf): void {
                 try {
                     BuildReimbursementVoucherPdf::dispatch($pdf->id);
@@ -42,6 +63,8 @@ class ReimbursementVoucherPdfs
                 }
             });
         }
+
+        return $created;
     }
 
     /** @return list<array{category:string, rows:list<int>, original_count:int, status:string, page_count?:int, name?:string, size?:int, preview_url?:string, download_url?:string}> */

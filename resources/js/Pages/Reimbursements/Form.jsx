@@ -3,8 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 import Layout from '../../Components/Layout';
 import { requestId } from '../SupportLibrary/api';
 import { money, request } from './shared';
+import DraftExpenseTotals from './DraftExpenseTotals';
 import ExpenseAttachment from './ExpenseAttachment';
-import { amountCents, categoryLabels, expenseCategory, ExpenseTotals } from './ExpenseTotals';
+import { amountCents, categoryLabels, expenseCategory } from './ExpenseTotals';
 import { associateOriginal, candidateOf, isNonstandard, isProcessing, itemError, needsReview, updateOriginal, withFiles } from './draftExpenses';
 export { amountCents } from './ExpenseTotals';
 
@@ -38,7 +39,7 @@ export default function Form({ draft = null, source = null, types = [], users = 
     const [filteredRows, setFilteredRows] = useState(null);
     const [issues, setIssues] = useState(draft?.batch_issues || []);
     const [activeUpload, setActiveUpload] = useState('');
-    const [session] = useState(() => ({ id: draft?.id || requestId(), revision: draft?.revision || 0, key: requestId() }));
+    const [session] = useState(() => ({ id: draft?.id || requestId(), revision: draft?.revision || 0, voucher_pdfs_url: draft?.voucher_pdfs_url, key: requestId() }));
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState(draft ? '草稿已保存' : '填写费用并上传附件后提交');
     const [error, setError] = useState('');
@@ -104,6 +105,7 @@ export default function Form({ draft = null, source = null, types = [], users = 
             });
             const { draft: record } = await response.json();
             session.revision = record.revision;
+            session.voucher_pdfs_url = record.voucher_pdfs_url;
             saved.current = serialized;
             setIssues(record.batch_issues || []);
             markSaved(snapshot);
@@ -145,6 +147,7 @@ export default function Form({ draft = null, source = null, types = [], users = 
                 const { draft: record } = await response.json();
                 const next = initialValues(record, null, types);
                 session.revision = record.revision;
+                session.voucher_pdfs_url = record.voucher_pdfs_url;
                 saved.current = JSON.stringify(payloadOf(next));
                 latest.current = next;
                 setValues(next);
@@ -245,13 +248,13 @@ export default function Form({ draft = null, source = null, types = [], users = 
     const pageSize = 20;
     const rows = values.items.map((item, index) => ({ item, index, problem: itemError(item, batch) }));
     const pending = rows.filter(row => row.problem).length;
-    function applyFilter(label, mode) {
+    function applyFilter(label, mode, groupRows) {
         setCategory(label);
         setFilter(mode);
         setPage(0);
         // Freeze membership while typing so the first valid digit cannot hide the focused row.
-        const matches = rows.filter(({ item, problem }) =>
-            (!label || label === expenseCategory(item)) &&
+        const matches = rows.filter(({ item, problem, index }) =>
+            (!label || (groupRows ? groupRows.has(index) : label === expenseCategory(item))) &&
             (!mode || (mode === 'review' ? problem : isNonstandard(item))));
         setFilteredRows(label || mode ? new Set(matches.map(row => row.index)) : null);
     }
@@ -278,7 +281,8 @@ export default function Form({ draft = null, source = null, types = [], users = 
                 </section>
                 <section className="oa-panel">
                     <h2>费用与附件</h2>
-                    <ExpenseTotals items={values.items} selected={category} onSelect={label => applyFilter(label, '')} />
+                    <DraftExpenseTotals draft={session} items={values.items} selected={category}
+                        saved={!blocked && !dirty.current} onSelect={(label, indexes) => applyFilter(label, '', indexes)} />
                     {issues.length > 0 && <details className="oa-draft-warnings"><summary>原件核对提示（{issues.length}）</summary>{issues.map((issue, i) => <p key={i}>{issue}</p>)}</details>}
                     {(batch || values.items.length > 1 || category) && <nav className="oa-actions oa-form-filters" aria-label="筛选费用">
                         <button type="button" aria-pressed={!filter && !category} onClick={() => showAll()}>全部 {rows.length}</button>

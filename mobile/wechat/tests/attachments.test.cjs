@@ -243,3 +243,23 @@ test('bad lengths, denial and late native completion after logout never open or 
  await assert.rejects(open(),/账号已变更/);
  assert.equal(loading.length+shares.length+previews.length+directories.size,0);
 });
+
+test('large draft PDFs preserve revision and inline mode and reject paths outside the protected draft route',async()=>{
+ const {fs,previews,shares}=setup();
+ const root='/reimbursements/drafts/035073bd-d07f-4afb-825c-150add01259d/voucher-pdfs/8c5a2627-3dc8-4ee7-9cef-6a6dac1ea567';
+ const path=root+'?revision=4';
+ const large={...voucher,name:'报销草稿-加油费.pdf',size:6400000,content_url:path};
+ const urls=[];
+ wx.downloadFile=opts=>{urls.push(opts.url);opts.success({statusCode:200,filePath:opts.filePath});};
+ fs.statSync=()=>({size:large.size});
+ await attachments.exportPdf(large,{voucher:true});
+ await attachments.open({...large,content_url:path+'&inline=1'},{showMenu:true,voucher:true});
+ assert.equal(shares.length,1);
+ assert.equal(previews.length,1);
+ assert.ok(urls[0].endsWith(path));
+ assert.ok(urls[1].endsWith(path+'&inline=1'));
+ for(const invalid of [root,root+'?revision=0',path+'&revision=2',path+'&redirect=x',root+'/../other','https://example.org'+path]){
+  assert.throws(()=>api.downloadVoucherPdf(invalid,'ignored'),/地址无效/);
+ }
+ assert.equal(urls.length,2);
+});
