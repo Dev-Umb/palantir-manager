@@ -28,10 +28,30 @@ function rememberCookies(response) {
     if (expires > Date.now()) cookies.push({ name, value, path, expires });
   });
 }
+function cookieFor(pathname) {
+  return cookies.filter(c => c.expires > Date.now() && (pathname === c.path || pathname.startsWith(c.path.endsWith('/') ? c.path : c.path + '/'))).sort((a,b)=>b.path.length-a.path.length).map(c=>c.name+'='+c.value).join('; ');
+}
+function downloadVoucherPdf(path, filePath) {
+  if (!/^\/reimbursements\/versions\/\d+\/voucher-pdfs\/[a-f0-9-]+(?:\?inline=1)?$/i.test(path)) throw Error('合并件地址无效');
+  const epoch=generation, cookie=cookieFor(path.split('?')[0]);
+  return new Promise((resolve,reject) => wx.downloadFile({
+    url:url(path), filePath, timeout:120000, header:{Accept:'application/json', ...(cookie ? {Cookie:cookie} : {})},
+    success(response) {
+      if (epoch!==generation) return reject(Error('账号已变更，请刷新页面'));
+      if (response.statusCode===401 || response.statusCode===419) {
+        clear();
+        return reject(Error('登录已失效，请重新登录'));
+      }
+      if (response.statusCode===200 && response.filePath===filePath) return resolve();
+      reject(Error(response.statusCode===403?'当前账号无权访问':'合并件暂不可用，请展开费用查看原件'));
+    },
+    fail() { reject(Error('合并件下载失败，请检查网络和可用空间，或展开费用查看原件')); }
+  }));
+}
 function request(path, method = 'GET', data, inertia = false, binary = false, uploadPath) {
   const target = url(path), epoch = generation;
   const pathname = path.split('?')[0];
-  const cookie = cookies.filter(c => c.expires > Date.now() && (pathname === c.path || pathname.startsWith(c.path.endsWith('/') ? c.path : c.path + '/'))).sort((a,b)=>b.path.length-a.path.length).map(c=>c.name+'='+c.value).join('; ');
+  const cookie = cookieFor(pathname);
   const quoteEdit = method === 'PATCH' && /^\/miniapp\/quotation-assistant\/sessions\/[^/]+\/fill-plan$/.test(pathname);
   const overridePatch = quoteEdit && wx.canIUse && !wx.canIUse('request.object.method.PATCH');
   const largeBatchSubmission = method === 'POST' && pathname === '/reimbursements'
@@ -111,4 +131,4 @@ async function canUseChat() {
     return false;
   }
 }
-module.exports = {excelQuotationEnabled:()=>excelQuotationEnabled,canUseChat,upload:(path,filePath,fields)=>request(path,'POST',fields,false,false,filePath),request, page, session, login, wechatLogin, wechatConfigured:()=>wechatConfigured, logout, clear, query, dashboard:()=>page(dashboardPath), user:()=>user, epoch:()=>generation, onClear(fn){listeners.add(fn); return ()=>listeners.delete(fn);}};
+module.exports = {downloadVoucherPdf,excelQuotationEnabled:()=>excelQuotationEnabled,canUseChat,upload:(path,filePath,fields)=>request(path,'POST',fields,false,false,filePath),request, page, session, login, wechatLogin, wechatConfigured:()=>wechatConfigured, logout, clear, query, dashboard:()=>page(dashboardPath), user:()=>user, epoch:()=>generation, onClear(fn){listeners.add(fn); return ()=>listeners.delete(fn);}};

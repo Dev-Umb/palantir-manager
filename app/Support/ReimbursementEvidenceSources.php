@@ -3,10 +3,35 @@
 namespace App\Support;
 
 use App\Models\ReimbursementUpload;
+use App\Models\ReimbursementVersion;
 use Illuminate\Validation\ValidationException;
 
 class ReimbursementEvidenceSources
 {
+    /** @return list<array<string, mixed>> */
+    public function withRecognizedExpenses(ReimbursementVersion $version): array
+    {
+        $items = $version->items;
+        $sourceIds = collect($items)->pluck('evidence_source.upload_id')->filter()->unique();
+        if ($sourceIds->isEmpty()) {
+            return $items;
+        }
+
+        $uploads = ReimbursementUpload::where('reimbursement_id', $version->reimbursement_id)
+            ->whereKey($sourceIds->all())->get(['id', 'evidence_result'])->keyBy('id');
+        foreach ($items as $index => $item) {
+            $source = $item['evidence_source'] ?? null;
+            if ($source && ($upload = $uploads->get($source['upload_id']))) {
+                $candidate = collect($upload->evidence_result['items'] ?? [])->firstWhere('id', $source['candidate_id']);
+                if (isset($candidate['type'], $candidate['description'])) {
+                    $items[$index]['recognized_expense'] = ['type' => $candidate['type'], 'description' => str($candidate['description'])->before("\n")->toString()];
+                }
+            }
+        }
+
+        return $items;
+    }
+
     public function validate(array $items, bool $forSubmission = false): void
     {
         $seen = [];

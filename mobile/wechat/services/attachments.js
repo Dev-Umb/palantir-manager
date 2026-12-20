@@ -71,7 +71,7 @@ function currentPage() {
  return typeof getCurrentPages === 'function' ? getCurrentPages().slice(-1)[0] : undefined;
 }
 
-async function useFile(file, {localPath, isCurrent = () => true}, action, keepPreview) {
+async function useFile(file, {localPath, isCurrent = () => true, voucher = false}, action, keepPreview) {
  if (!file || (!localPath && !file.content_url)) throw Error('附件地址无效');
  const epoch = api.epoch(), page = currentPage();
  function checkSession() {
@@ -84,16 +84,30 @@ async function useFile(file, {localPath, isCurrent = () => true}, action, keepPr
  let dirPath;
  wx.showLoading({title:'正在准备附件',mask:true});
  try {
-  const data = await api.request(file.content_url,'GET',undefined,false,true);
-  checkSession();
-  if (!data?.byteLength) throw Error('附件内容为空，请重试');
   const fs = wx.getFileSystemManager();
-  try {
+  if (voucher && file.size > 5*1024*1024 && typeof wx.downloadFile === 'function') {
    dirPath = createDirectory(fs);
-   await new Promise((resolve,reject) => fs.writeFile({filePath:dirPath+'/'+name,data,success:resolve,fail:reject}));
-  } catch {
-   if (dirPath) discard(dirPath);
-   throw Error('附件保存失败，请检查可用空间');
+   const path = dirPath+'/'+name;
+   try {
+    await api.downloadVoucherPdf(file.content_url,path);
+    checkSession();
+    if (fs.statSync(path).size !== file.size) throw Error('合并件下载不完整，请重试或查看原件');
+   } catch (error) {
+    discard(dirPath);
+    throw error;
+   }
+  } else {
+   const data = await api.request(file.content_url,'GET',undefined,false,true);
+   checkSession();
+   if (!data?.byteLength) throw Error('附件内容为空，请重试');
+   if (voucher && file.size !== data.byteLength) throw Error('合并件下载不完整，请重试或查看原件');
+   try {
+    dirPath = createDirectory(fs);
+    await new Promise((resolve,reject) => fs.writeFile({filePath:dirPath+'/'+name,data,success:resolve,fail:reject}));
+   } catch {
+    if (dirPath) discard(dirPath);
+    throw Error('附件保存失败，请检查可用空间');
+   }
   }
  } finally {
   wx.hideLoading();
@@ -129,8 +143,12 @@ function open(file, options = {}) {
  return useFile(file,options,preview,true);
 }
 
+function canShare() {
+ return typeof wx.shareFileMessage === 'function' && wx.canIUse?.('shareFileMessage') !== false;
+}
+
 async function share(file, options = {}) {
- if (typeof wx.shareFileMessage !== 'function' || wx.canIUse?.('shareFileMessage') === false) {
+ if (!canShare()) {
   throw Error('当前微信不支持直接分享文件，请在预览中转发或升级微信');
  }
  return useFile(file,options,(filePath,fileName) => new Promise((resolve,reject) => {
@@ -144,4 +162,23 @@ async function share(file, options = {}) {
  }),false);
 }
 
-module.exports = {open,downloadToLocal,share};
+async function exportPdf(file, options = {}) {
+ const desktop = ['mac','windows','ohos_pc'].includes(wx.getDeviceInfo?.().platform);
+ if (!desktop || !wx.saveFileToDisk || wx.canIUse?.('saveFileToDisk') === false) {
+  return canShare() ? share(file,options) : open(file,{...options,showMenu:true});
+ }
+ if (canShare()) {
+  const epoch = api.epoch(), page = currentPage();
+  const choice = await new Promise((resolve,reject) => wx.showActionSheet({
+   itemList:['保存到电脑','分享给微信好友'],success:res=>resolve(res.tapIndex),
+   fail:error=>/cancel|取消/i.test(error?.errMsg || '') ? resolve(null) : reject(Error('无法打开下载选项，请重试'))
+  }));
+  if (choice===null || epoch!==api.epoch() || currentPage()!==page) return;
+  if (choice===1) return share(file,options);
+ }
+ return useFile(file,options,filePath=>new Promise((resolve,reject)=>wx.saveFileToDisk({
+  filePath,success:resolve,fail:error=>/cancel|取消/i.test(error?.errMsg || '') ? resolve() : reject(Error('文件保存失败，请重试'))
+ })),false);
+}
+
+module.exports = {open,downloadToLocal,share,exportPdf};

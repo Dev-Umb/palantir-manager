@@ -8,7 +8,21 @@
 </view>
 <view class="box"><view class="row"><view class="summary-heading">费用汇总（{{record.expenseSummary.groups.length}} 大类 · {{record.items.length}} 笔）</view><view class="zip-link" role="button" bindtap="zip">全部原件 ZIP</view></view>
  <view wx:for="{{record.expenseSummary.groups}}" wx:for-item="group" wx:key="description" class="expense">
-  <view class="row summary-row" role="button" data-category="{{group.description}}" bindtap="toggleGroup"><view class="grow">{{group.description}}<text class="sub"> · {{group.count}} 笔</text></view><text class="summary-money">{{group.pending===group.count?'金额未填':'¥'+group.total}}</text><image class="fold-arrow {{group.open?'open':''}}" src="/assets/icons/chevronDown@3x.png"/></view>
+  <view class="row summary-row {{approvalEntry && group.pdf?'voucher-summary':''}}" role="button" aria-label="{{group.description}}，{{group.open?'收起':'展开'}}明细和原件" data-category="{{group.description}}" bindtap="toggleGroup"><view class="grow">{{group.description}}<text class="sub"> · {{group.count}} 笔</text></view><text class="summary-money">{{group.pending===group.count?'金额未填':'¥'+group.total}}</text><image class="fold-arrow {{group.open?'open':''}}" src="/assets/icons/chevronDown@3x.png"/></view>
+  <view wx:if="{{approvalEntry && group.pdf}}" class="voucher-pdf {{group.pdf.status}}">
+   <block wx:if="{{group.pdf.status==='ready'}}">
+    <view class="voucher-preview" role="button" aria-label="预览{{group.description}}合并 PDF，{{group.pdf.page_count}} 页" data-category="{{group.description}}" data-action="preview" bindtap="voucher">
+     <view class="pdf-icon">PDF<view class="pdf-corner"/></view>
+     <view class="grow">预览合并 PDF<view class="pdf-meta">{{group.fileCount}} 份原件 · {{group.pdf.page_count}} 页</view></view>
+    </view>
+    <button class="voucher-export" aria-label="下载或分享{{group.description}}合并 PDF" data-category="{{group.description}}" data-action="download" bindtap="voucher" disabled="{{busy}}">下载 / 分享</button>
+   </block>
+   <view wx:else class="voucher-preview" role="button" data-category="{{group.description}}" bindtap="toggleGroup">
+    <view class="pdf-icon">PDF<view class="pdf-corner"/></view>
+    <view class="grow">{{group.pdf.status==='pending'?'正在合并…':'合并失败'}}<view class="pdf-meta">{{group.fileCount}} 份原件 · {{group.pdf.status==='pending'?'自动更新':'请查看原件'}}</view></view>
+    <text class="voucher-export">{{group.open?'收起原件':'查看原件'}}</text>
+   </view>
+  </view>
   <block wx:if="{{group.open}}">
    <view wx:for="{{group.rows}}" wx:for-item="i" wx:key="*this" class="expense-line">
     <view class="row"><text>{{record.items[i].shortDescription || '费用 '+(i+1)}}</text><text>{{record.items[i].total?'¥'+record.items[i].total:'金额未填'}}</text></view>

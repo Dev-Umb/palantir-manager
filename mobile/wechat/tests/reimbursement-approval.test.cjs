@@ -8,9 +8,25 @@ function setup(name='reimbursements/detail'){
  const wx={showModal:o=>{modals.push(o);o.success({confirm:true});},navigateTo:o=>{visits.push(o.url);o.complete();},reLaunch(){}};
  function module(file){const m={exports:{}};vm.runInNewContext(fs.readFileSync(path.join(root,file),'utf8'),{module:m,require:()=>api,wx});return m.exports;}
  const oa=module('pages/reimbursements/common.js'),u=module('utils/page.js');let p;
- vm.runInNewContext(fs.readFileSync(path.join(root,'pages',name+'.js'),'utf8'),{Page:d=>p=d,require:n=>n.endsWith('/wechat')?{prepare(){}}:n.endsWith('/api')?api:n.endsWith('/page')?u:n.endsWith('/common')||n==='./common'?oa:n.endsWith('/business')?{home:()=>({})}:{},wx,setTimeout,clearTimeout});
- p.data=structuredClone(p.data);p.setData=o=>Object.assign(p.data,o);p.onLoad({id:7,approval:'1'});
- return {p,api,wx,record,calls,visits,modals,role(roles){user={...user,roles};},clear(){user=null;epoch++;clears.forEach(fn=>fn());}};
+ const timers=new Map(),files=[];
+ let timer=0;
+ const attachments=Object.fromEntries(['open','share','exportPdf'].map(action=>[action,async(file,options)=>files.push({action,file,options})]));
+ vm.runInNewContext(fs.readFileSync(path.join(root,'pages',name+'.js'),'utf8'),{
+  Page:d=>p=d,require:n=>n.endsWith('/wechat')?{prepare(){}}:n.endsWith('/api')?api:n.endsWith('/page')?u:n.endsWith('/common')||n==='./common'?oa:n.endsWith('/business')?{home:()=>({})}:n.endsWith('/attachments')?attachments:{},wx,
+  setTimeout(fn,delay){timers.set(++timer,{fn,delay});return timer;},clearTimeout(id){timers.delete(id);}
+ });
+ p.data=structuredClone(p.data);
+ p.setData=values=>{
+  for(const [key,value] of Object.entries(values)){
+   const path=key.replace(/\[(\d+)\]/g,'.$1').split('.');
+   const last=path.pop();
+   path.reduce((obj,name)=>obj[name],p.data)[last]=value;
+  }
+ };
+ p.onLoad({id:7,approval:'1'});
+ return {p,api,wx,oa,record,calls,visits,modals,files,timers,attachments,
+  runTimer(delay){assert.equal(timers.size,1);const [id,timer]=timers.entries().next().value;assert.equal(timer.delay,delay);timers.delete(id);return timer.fn();},
+  role(roles){user={...user,roles};},clear(){user=null;epoch++;clears.forEach(fn=>fn());}};
 }
 const event=decision=>({currentTarget:{dataset:{decision}}});
 test('administrator workbench entry preserves ordinary create and hides after refreshed role loss',async()=>{
@@ -120,4 +136,155 @@ test('withdrawal resumes its private draft rather than creating another version 
  h.api.request=async()=>({record:{...h.record,status:'withdrawn',can_withdraw:false,can_resubmit:true,withdrawal_draft_id:'existing'}});
  await h.p.withdraw();assert.match(h.p.data.decisionResult,/我的草稿/);
  h.p.resubmit();assert.equal(h.visits[0],'/pages/reimbursements/form?draft=existing');
+});
+
+const detailEvent=dataset=>({currentTarget:{dataset}});
+const readyPdf={category:'加油费',rows:[0,2],page_count:3,original_count:1,status:'ready',size:1200,
+ name:'BX-1-V1-加油费.pdf',preview_url:'/merged?inline=1',download_url:'/merged'};
+const pendingPdf={category:'住宿费',rows:[1],original_count:1,status:'pending'};
+function vouchers(){
+ const h=setup();
+ const invoice={id:'first',name:'发票.pdf',mime:'application/pdf',preview_url:'/original?inline=1',download_url:'/original'};
+ Object.assign(h.record,{reimbursement_id:1,number:1,total_cents:600,zip_url:'/zip',voucher_pdfs:[pendingPdf,readyPdf],voucher_pdfs_url:'/pdfs',items:[
+  {description:'燃油费',cents:100,attachments:[invoice]},
+  {description:'住宿费',cents:200,attachments:[{id:'second',name:'小票.png',mime:'image/png',preview_url:'/img-preview',download_url:'/image'}]},
+  {description:'加油',cents:300,attachments:[invoice]},
+ ]});
+ return h;
+}
+test('approval preview, export, originals and ZIP point to distinct selected sources in grouped details',async()=>{
+ const h=vouchers(),p=h.p;
+ await p.refresh();
+ assert.equal(h.calls[0].url,'/reimbursements/versions/7?approval=1');
+ const summary=p.data.record.expenseSummary;
+ assert.equal(summary.groups.length,2);
+ assert.deepEqual(Array.from(summary.groups[0].rows),[0,2]);
+ assert.equal(summary.groups[0].total,'4.00');
+ assert.equal(summary.groups[0].fileCount,1);
+ assert.equal(summary.groups[0].open,false);
+ assert.equal(p.data.record.originals.length,2);
+ await p.voucher(detailEvent({category:'住宿费',action:'download'}));
+ await p.voucher(detailEvent({category:'加油费',action:'preview'}));
+ await p.voucher(detailEvent({category:'加油费',action:'download'}));
+ assert.equal(h.files[0].options.showMenu,true);
+ assert.equal(h.files[0].options.voucher,true);
+ assert.equal(h.files[1].file.size,1200);
+ p.toggleGroup(detailEvent({category:'加油费'}));
+ assert.equal(summary.groups[0].open,true);
+ await p.file(detailEvent({i:2,j:0,action:'preview'}));
+ await p.file(detailEvent({i:2,j:0,action:'download'}));
+ await p.file(detailEvent({i:1,j:0,action:'download'}));
+ assert.deepEqual(h.files.map(f=>[f.action,f.file.content_url]),[
+  ['open','/merged?inline=1'],['exportPdf','/merged'],['open','/original?inline=1'],['exportPdf','/original'],['share','/image']
+ ]);
+ let zip;
+ h.oa.download=async(...args)=>{zip=args;};
+ await p.zip();
+ assert.deepEqual(zip,['/zip','BX-1-V1-发票.zip']);
+ p.onUnload();
+ assert.equal(h.timers.size,0);
+});
+test('status polling tolerates a slow request and transient failure, keeps the note and expansion and stops on completion',async()=>{
+ const h=vouchers(),p=h.p;
+ await p.refresh();
+ p.toggleGroup(detailEvent({category:'住宿费'}));
+ p.openReject();
+ p.note({detail:{value:'缺少清单'}});
+ h.api.request=async()=>{throw Error('offline');};
+ await h.runTimer(3000);
+ let finish;
+ h.api.request=url=>{assert.equal(url,'/pdfs');return new Promise(resolve=>finish=resolve);};
+ const running=h.runTimer(5000);
+ p.schedulePdfUpdates();
+ assert.equal(h.timers.size,0);
+ finish({version_id:7,voucher_pdfs:[readyPdf,{...pendingPdf,status:'failed'}]});
+ await running;
+ const hotel=p.data.record.expenseSummary.groups[1];
+ assert.equal(hotel.open,true);
+ assert.equal(hotel.pdf.status,'failed');
+ assert.equal(p.data.decisionNote,'缺少清单');
+ assert.equal(p.data.rejectSheet,true);
+ assert.equal(p.data.canApprove,true);
+ assert.equal(h.timers.size,0);
+ await p.voucher(detailEvent({category:'住宿费',action:'preview'}));
+ assert.equal(h.files.length,0);
+ await p.file(detailEvent({i:1,j:0,action:'preview'}));
+ assert.equal(h.files[0].file.content_url,'/img-preview');
+});
+
+test('pending to ready survives approval, and completed history has file actions without decision actions',async()=>{
+ const h=vouchers(),p=h.p;
+ await p.refresh();
+ const completed={...readyPdf,...pendingPdf,status:'ready',name:'住宿费.pdf',download_url:'/hotel'};
+ h.api.request=async(url,method)=>method==='POST'
+  ? {record:{...h.record,status:'approved',can_decide:false,voucher_pdfs:undefined,voucher_pdfs_url:undefined}}
+  : {version_id:7,voucher_pdfs:[completed,readyPdf]};
+ p.toggleGroup(detailEvent({category:'住宿费'}));
+ await p.decide(event('approve'));
+ assert.equal(p.data.canApprove,false);
+ assert.equal(p.data.record.status,'approved');
+ await h.runTimer(3000);
+ const group=p.data.record.expenseSummary.groups[1];
+ assert.equal(group.open,true);
+ assert.equal(group.pdf.status,'ready');
+ assert.equal(h.timers.size,0);
+ await p.voucher(detailEvent({category:'住宿费',action:'download'}));
+ assert.equal(h.files.at(-1).file.content_url,'/hotel');
+ const history=vouchers();
+ history.p.onLoad({id:7,approval:'1',completed:'1'});
+ await history.p.refresh();
+ assert.equal(history.p.data.canApprove,false);
+ await history.p.voucher(detailEvent({category:'加油费',action:'preview'}));
+ assert.equal(history.files.length,1);
+ history.p.onUnload();
+});
+test('hidden, unloaded and signed-out pages discard outstanding poll results and pending actions',async()=>{
+ for(const stop of ['onHide','onUnload','logout']){
+  const h=vouchers(),p=h.p;
+  await p.refresh();
+  await p.voucher(detailEvent({category:'加油费',action:'preview'}));
+  const isCurrent=h.files[0].options.isCurrent;
+  assert.equal(isCurrent(),true);
+  let finish;
+  h.api.request=()=>new Promise(resolve=>finish=resolve);
+  const running=h.runTimer(3000);
+  if(stop==='logout')h.clear();else p[stop]();
+  assert.equal(isCurrent(),false);
+  finish({version_id:7,voucher_pdfs:[readyPdf,{...pendingPdf,status:'failed'}]});
+  await running;
+  assert.equal(h.timers.size,0);
+  if(stop==='logout')assert.equal(p.data.record,null);
+  else assert.equal(p.data.record.expenseSummary.groups[1].pdf.status,'pending');
+ }
+});
+test('mismatched version results do not update groups and revoked permission stops pending polls',async()=>{
+ const h=vouchers(),p=h.p;
+ await p.refresh();
+ h.api.request=async()=>({version_id:8,voucher_pdfs:[{...pendingPdf,status:'ready'}]});
+ await h.runTimer(3000);
+ assert.equal(p.data.record.expenseSummary.groups[1].pdf.status,'pending');
+ h.api.request=async()=>{throw Object.assign(Error('无权'),{status:403});};
+ await h.runTimer(5000);
+ assert.equal(p.data.record,null);
+ assert.equal(p.data.canApprove,false);
+ assert.equal(h.timers.size,0);
+ await p.voucher(detailEvent({category:'加油费',action:'download'}));
+ assert.equal(h.files.length,0);
+});
+test('personal, legacy and non-admin details retain ordinary expansion and do not fetch voucher status',async()=>{
+ for(const mode of ['personal','legacy','member']){
+  const h=vouchers(),p=h.p;
+  if(mode==='personal')p.onLoad({id:7});
+  if(mode==='member')h.role([]);
+  if(mode==='legacy')delete h.record.voucher_pdfs;
+  await p.refresh();
+  assert.equal(h.calls[0].url,'/reimbursements/versions/7'+(mode==='legacy'?'?approval=1':''));
+  assert.ok(p.data.record.expenseSummary.groups.every(group=>group.open && !group.pdf));
+  assert.equal(h.timers.size,0);
+  await p.voucher(detailEvent({category:'加油费',action:'preview'}));
+  assert.equal(h.files.length,0);
+  await p.file(detailEvent({i:0,j:0,action:'download'}));
+  assert.equal(h.files[0].file.content_url,'/original');
+  assert.equal(h.files[0].action,mode==='legacy'?'exportPdf':'share');
+ }
 });

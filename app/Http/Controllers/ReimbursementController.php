@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Actions\InvoiceStationService;
 use App\Actions\ReimbursementDraftService;
 use App\Actions\ReimbursementService;
+use App\Actions\ReimbursementVoucherPdfs;
 use App\Http\Requests\SaveReimbursementDraftRequest;
 use App\Http\Requests\SaveReimbursementWorkflowRequest;
 use App\Http\Requests\SubmitReimbursementRequest;
@@ -14,6 +15,7 @@ use App\Models\ReimbursementDraft;
 use App\Models\ReimbursementNotice;
 use App\Models\ReimbursementUpload;
 use App\Models\ReimbursementVersion;
+use App\Models\ReimbursementVoucherPdf;
 use App\Models\ReimbursementWorkflow;
 use App\Models\StoredAttachment;
 use App\Models\TenderNotification;
@@ -196,17 +198,29 @@ class ReimbursementController extends Controller
         ]);
     }
 
-    public function show(Request $request, ReimbursementVersion $version): JsonResponse|Response
+    public function show(Request $request, ReimbursementVersion $version, ReimbursementVoucherPdfs $pdfs): JsonResponse|Response
     {
         $this->service->authorizeVersion($request->user(), $version);
         ReimbursementNotice::where('version_id', $version->id)->where('user_id', $request->user()->id)->whereNull('read_at')->update(['read_at' => now()]);
 
         $record = $this->service->present($request->user(), $version);
+        $web = ! $request->expectsJson() || $request->header('X-Inertia');
+        if (($web || $request->boolean('approval')) && $this->service->canViewVoucherPdfs($request->user(), $version)) {
+            $record['voucher_pdfs'] = $pdfs->present($version);
+            $record['voucher_pdfs_url'] = route('reimbursements.voucher-pdfs.index', $version, false);
+
+            if (! $web) {
+                return response()->json(['record' => $record])->header('Cache-Control', 'private, no-store');
+            }
+        }
         if (str_starts_with($request->userAgent() ?? '', 'Dart/') && ! in_array($version->type, ['差旅交通', '客户招待', '办公采购', '其他'], true)) {
             $record['can_resubmit'] = false;
         }
 
-        return $this->page($request, 'Show', ['record' => $record, ...(! $request->expectsJson() || $request->header('X-Inertia') ? ['approval_ui' => $request->user()->roles()->where('name', 'admin')->exists(), 'approval_view' => $request->user()->isCashier()] : [])]);
+        return $this->page($request, 'Show', ['record' => $record, ...($web ? [
+            'approval_ui' => $request->user()->roles()->where('name', 'admin')->exists(),
+            'approval_view' => $request->user()->isCashier(),
+        ] : [])]);
     }
 
     public function submit(SubmitReimbursementRequest $request): JsonResponse
@@ -378,11 +392,34 @@ class ReimbursementController extends Controller
     {
         $this->service->authorizeVersion($request->user(), $version);
         $stored = $this->attachment($version, $upload);
+
+        return $this->verifiedFile($request, $stored, '发票缺失或校验失败，请联系管理员恢复文件。');
+    }
+
+    public function voucherPdfs(Request $request, ReimbursementVersion $version, ReimbursementVoucherPdfs $pdfs): JsonResponse
+    {
+        abort_unless($this->service->canViewVoucherPdfs($request->user(), $version), 403);
+
+        return response()->json(['version_id' => $version->id, 'voucher_pdfs' => $pdfs->present($version)])
+            ->header('Cache-Control', 'private, no-store');
+    }
+
+    public function voucherPdf(Request $request, ReimbursementVersion $version, string $pdf): HttpResponse
+    {
+        abort_unless($this->service->canViewVoucherPdfs($request->user(), $version), 403);
+        $voucher = ReimbursementVoucherPdf::with('storedAttachment')->where('version_id', $version->id)->findOrFail($pdf);
+        abort_unless($voucher->hasCompletePdf(), 404);
+
+        return $this->verifiedFile($request, $voucher->storedAttachment, '合并件暂不可用，请展开费用查看原件。');
+    }
+
+    private function verifiedFile(Request $request, StoredAttachment $stored, string $errorMessage): HttpResponse
+    {
         try {
             $this->files->verify($stored->disk, $stored->object_key, $stored->size, $stored->sha256);
         } catch (\Throwable $error) {
             report($error);
-            abort(422, '发票缺失或校验失败，请联系管理员恢复文件。');
+            abort(422, $errorMessage);
         }
         $headers = ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff', 'Content-Type' => $stored->mime_type];
 

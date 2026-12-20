@@ -5,10 +5,12 @@ namespace App\Console\Commands;
 use App\Actions\InvoiceStationService;
 use App\Actions\InvoiceStationUploads;
 use App\Actions\ReimbursementBatchService;
+use App\Jobs\BuildReimbursementVoucherPdf;
 use App\Jobs\NotifyReimbursementDraftsReady;
 use App\Models\InvoiceStationItem;
 use App\Models\ReimbursementBatch;
 use App\Models\ReimbursementBatchFile;
+use App\Models\ReimbursementVoucherPdf;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -22,6 +24,13 @@ class ReconcileReimbursementBatches extends Command
     {
         $staleFiles = ReimbursementBatchFile::where('status', 'processing')->where('updated_at', '<', now()->subMinutes(config('reimbursements.stale_minutes')));
         $queue = config('queue.connections.invoice_batches');
+        ReimbursementVoucherPdf::where('status', 'pending')->where('updated_at', '<', now()->subMinutes(config('reimbursements.stale_minutes')))
+            ->select('id')->eachById(function (ReimbursementVoucherPdf $pdf) use ($queue): void {
+                if (! DB::connection($queue['connection'])->table($queue['table'])
+                    ->where('queue', $queue['queue'])->whereLike('payload', '%'.$pdf->id.'%')->exists()) {
+                    BuildReimbursementVoucherPdf::dispatch($pdf->id);
+                }
+            });
         $staleFiles->clone()->select('id')->eachById(function (ReimbursementBatchFile $file) use ($staleFiles, $queue): void {
             $jobExists = DB::connection($queue['connection'])->table($queue['table'])
                 ->where('queue', $queue['queue'])->whereLike('payload', '%'.$file->id.'%')->exists();

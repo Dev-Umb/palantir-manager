@@ -46,20 +46,29 @@ export function expenseCategory(item) {
  return ({'加油费':'加油费','高速费':'高速过路费','住宿费':'住宿费','话费':'通信话费','客户招待':'餐饮招待费'})[candidate.type] || otherCategory;
 }
 
-export function ExpenseTotals({ items, selected, onSelect }) {
+export function expenseGroups(items, pdfs = []) {
+    const assigned = new Map();
+    for (const pdf of pdfs) {
+        if (categoryLabels.includes(pdf.category)) {
+            for (const index of pdf.rows) assigned.set(index, pdf.category);
+        }
+    }
     const groups = new Map();
-    for (const item of items) {
-        const category = expenseCategory(item);
-        const group = groups.get(category) || { count: 0, total: 0, files: new Set() };
-        group.count++;
+    items.forEach((item, index) => {
+        const category = assigned.get(index) || expenseCategory(item);
+        const group = groups.get(category) || { category, rows: [], total: 0, files: new Set() };
+        group.rows.push(index);
         group.total += amountCents(item.amount) ?? item.cents ?? 0;
         for (const file of item.attachments) group.files.add(file.id);
         groups.set(category, group);
-    }
+    });
+    return categoryLabels.filter(label => groups.has(label)).map(label => groups.get(label));
+}
+
+export function ExpenseTotals({ items, selected, onSelect }) {
     return <div className="oa-expense-totals" aria-label="费用分类汇总">
-        {categoryLabels.filter(label => groups.has(label)).map(label => {
-            const group = groups.get(label);
-            const content = <>{label} <strong>¥{money(group.total)}</strong><small>{group.count} 笔 · {group.files.size} 份凭证</small></>;
+        {expenseGroups(items).map(({ category: label, rows, total, files }) => {
+            const content = <>{label} <strong>¥{money(total)}</strong><small>{rows.length} 笔 · {files.size} 份凭证</small></>;
             return onSelect
                 ? <button type="button" key={label} aria-pressed={selected === label} onClick={() => onSelect(selected === label ? '' : label)}>{content}</button>
                 : <div key={label}>{content}</div>;

@@ -1,0 +1,501 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Actions\ReimbursementService;
+use App\Jobs\BuildReimbursementVoucherPdf;
+use App\Models\Permission;
+use App\Models\ReimbursementUpload;
+use App\Models\ReimbursementVersion;
+use App\Models\ReimbursementVoucherPdf;
+use App\Models\ReimbursementWorkflow;
+use App\Models\Role;
+use App\Models\StoredAttachment;
+use App\Models\User;
+use App\Support\BusinessFileStorage;
+use App\Support\InvoiceMemoryWorkspace;
+use App\Support\VoucherPdfMerger;
+use Database\Seeders\ReimbursementVoucherPdfSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Process;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Inertia\Inertia;
+use RuntimeException;
+use Tests\TestCase;
+use ZipArchive;
+
+class ReimbursementVoucherPdfTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private User $owner;
+
+    private User $approver;
+
+    private Role $admin;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Storage::fake('local');
+        Queue::fake([BuildReimbursementVoucherPdf::class]);
+        config(['services.business_files.disk' => 'local']);
+        $this->owner = User::factory()->create();
+        $this->approver = User::factory()->create();
+        $this->admin = $this->role('admin', 'manage');
+        $this->approver->roles()->attach($this->admin);
+        $this->owner->roles()->attach($this->role('business', 'submit'));
+        ReimbursementWorkflow::findOrFail(1)->update(['definition' => [
+            'nodes' => [['name' => '审批', 'mode' => 'any', 'people' => [$this->approver->id]]],
+            'cc' => [], 'triggers' => [],
+        ]]);
+    }
+
+    private function role(string $name, string $action): Role
+    {
+        $role = Role::firstOrCreate(['name' => $name], ['label' => $name]);
+        $permission = Permission::firstOrCreate(['key' => 'reimbursements.'.$action],
+            ['module' => 'reimbursements', 'action' => $action, 'label' => $action]);
+        $role->permissions()->syncWithoutDetaching([$permission->id]);
+
+        return $role;
+    }
+
+    private function upload(string $bytes = '%PDF-test', string $mime = 'application/pdf'): ReimbursementUpload
+    {
+        $name = match ($mime) {
+            'image/png' => '凭证.png', 'image/jpeg' => '凭证.jpg', default => '同名原件.pdf',
+        };
+        $stored = app(BusinessFileStorage::class)->storeBytes('attachments/'.Str::uuid(), $bytes, $name, $mime);
+
+        return ReimbursementUpload::factory()->create(['user_id' => $this->owner->id, 'stored_attachment_id' => $stored->id]);
+    }
+
+    private function input(array $items): array
+    {
+        return [
+            'submission_key' => (string) Str::uuid(), 'title' => '项目出差', 'type' => '差旅交通', 'note' => '出差费用',
+            'items' => array_map(fn (array $item): array => $item + ['amount' => '1.20'], $items), 'cc' => [],
+        ];
+    }
+
+    private function submit(array $input): array
+    {
+        return $this->actingAs($this->owner)->postJson('/reimbursements', $input)
+            ->assertCreated()->assertJsonMissingPath('record.voucher_pdfs')->json('record');
+    }
+
+    private function useTemporaryWorkspace(): void
+    {
+        $this->mock(InvoiceMemoryWorkspace::class)->shouldReceive('run')->andReturnUsing(function (callable $callback): mixed {
+            $dir = Storage::disk('local')->path('job-'.Str::uuid());
+            File::makeDirectory($dir, 0700);
+            try {
+                return $callback($dir);
+            } finally {
+                File::deleteDirectory($dir);
+            }
+        });
+    }
+
+    public function test_only_committed_versions_enqueue_once_per_nonempty_category_and_replay_does_not_change_totals(): void
+    {
+        $first = $this->upload();
+        $second = $this->upload();
+        $third = $this->upload();
+        $input = $this->input([
+            ['description' => '汽油', 'attachments' => [$first->id]],
+            ['description' => '汽油', 'category' => '住宿费', 'attachments' => [$second->id]],
+            ['description' => '加油', 'attachments' => [$third->id]],
+            ['description' => '铁路车票', 'attachments' => []],
+        ]) + ['manual_submission' => true];
+
+        DB::beginTransaction();
+        app(ReimbursementService::class)->submit($this->owner, $input);
+        Queue::assertNotPushed(BuildReimbursementVoucherPdf::class);
+        DB::rollBack();
+        Queue::assertNotPushed(BuildReimbursementVoucherPdf::class);
+        $this->assertDatabaseCount('reimbursement_voucher_pdfs', 0);
+
+        $record = $this->submit($input);
+        $this->assertSame(480, $record['total_cents']);
+        $this->assertSame($record['id'], $this->submit($input)['id']);
+        $this->assertDatabaseCount('reimbursement_voucher_pdfs', 2);
+        Queue::assertPushed(BuildReimbursementVoucherPdf::class, 2);
+        $fuel = ReimbursementVoucherPdf::where('category', '加油费')->sole();
+        $this->assertSame([0, 2], $fuel->item_indexes);
+        $this->assertSame(2, $fuel->original_count);
+        $this->assertSame('pending', $fuel->status);
+        Queue::assertPushedOn('invoice-batches', BuildReimbursementVoucherPdf::class,
+            fn (BuildReimbursementVoucherPdf $job): bool => $job->pdfId === $fuel->id && $job->connection === 'invoice_batches');
+        $this->assertSame([1], ReimbursementVoucherPdf::where('category', '住宿费')->sole()->item_indexes);
+
+        $this->actingAs($this->approver)->getJson($record['url'].'?approval=1')->assertOk()
+            ->assertJsonCount(2, 'record.voucher_pdfs')->assertJsonMissingPath('record.voucher_pdfs.0.download_url')
+            ->assertJsonPath('record.items.0.attachments.0.id', $first->id);
+        $this->getJson($record['url'].'/voucher-pdfs/'.$fuel->id)->assertNotFound();
+        $this->postJson($record['url'].'/decision', ['node_index' => 0, 'decision' => 'approve'])
+            ->assertOk()->assertJsonPath('record.status', 'approved');
+    }
+
+    public function test_sources_are_unique_per_category_and_exact_recognition_hints_are_used_without_altering_items(): void
+    {
+        $upload = $this->upload();
+        $upload->forceFill(['evidence_status' => 'reviewed', 'evidence_result' => ['items' => [
+            ['id' => '1-1', 'description' => '95号', 'type' => '加油费'],
+            ['id' => '1-2', 'description' => '汽油', 'type' => '加油费'],
+            ['id' => '2-1', 'description' => '房费', 'type' => '住宿费'],
+        ]]])->save();
+        $line = fn (string $id, string $description): array => [
+            'description' => $description, 'attachments' => [$upload->id],
+            'evidence_source' => ['upload_id' => $upload->id, 'candidate_id' => $id],
+        ];
+        $record = $this->submit($this->input([$line('1-1', '95号'), $line('1-2', '汽油'), $line('2-1', '房费')]));
+        $this->assertSame(360, $record['total_cents']);
+        $this->assertSame('加油费', $record['items'][0]['recognized_expense']['type']);
+        $this->assertArrayNotHasKey('recognized_expense', ReimbursementVersion::find($record['id'])->items[0]);
+        $this->assertSame([0, 1], ReimbursementVoucherPdf::where('category', '加油费')->sole()->item_indexes);
+        $this->assertSame([2], ReimbursementVoucherPdf::where('category', '住宿费')->sole()->item_indexes);
+        $this->assertSame([1, 1], ReimbursementVoucherPdf::pluck('original_count')->all());
+    }
+
+    public function test_web_approval_detail_uses_the_same_vouchers_as_the_mini_program_and_retains_originals_and_legacy_access(): void
+    {
+        $this->withoutVite();
+        $upload = $this->upload();
+        $record = $this->submit($this->input([['description' => '房费', 'attachments' => [$upload->id]]]));
+        $url = $record['url'];
+        $this->get($url)->assertOk()->assertInertia(fn ($page) => $page->where('approval_ui', false)
+            ->missing('record.voucher_pdfs')->missing('record.voucher_pdfs_url')
+            ->where('record.items.0.attachments.0.id', $upload->id));
+        $unassigned = User::factory()->create();
+        $unassigned->roles()->attach($this->admin);
+        $this->actingAs($unassigned)->get($url)->assertOk()->assertInertia(fn ($page) => $page
+            ->where('approval_ui', true)->missing('record.voucher_pdfs')->where('record.zip_url', $record['zip_url']));
+
+        $this->actingAs($this->approver)->get($url)->assertOk()->assertInertia(fn ($page) => $page
+            ->where('approval_ui', true)->where('record.can_decide', true)
+            ->where('record.voucher_pdfs.0.status', 'pending')->where('record.voucher_pdfs.0.rows', [0])
+            ->missing('record.voucher_pdfs.0.download_url'));
+        $file = app(BusinessFileStorage::class)->storeBytes('test/ready.pdf', '%PDF-ready', '住宿费.pdf', 'application/pdf');
+        ReimbursementVoucherPdf::sole()->forceFill(['stored_attachment_id' => $file->id, 'status' => 'ready', 'page_count' => 2])->save();
+        $mini = $this->getJson($url.'?approval=1')->assertOk()->json('record');
+        $this->get($url, ['X-Inertia' => 'true', 'X-Inertia-Version' => Inertia::getVersion()])->assertOk()
+            ->assertJsonPath('component', 'Reimbursements/Show')
+            ->assertJsonPath('props.record.voucher_pdfs', $mini['voucher_pdfs'])
+            ->assertJsonPath('props.record.voucher_pdfs_url', $mini['voucher_pdfs_url'])
+            ->assertJsonMissingPath('props.record.voucher_pdfs.0.object_key');
+        $this->postJson($url.'/decision', ['node_index' => 0, 'decision' => 'approve'])->assertOk();
+        $this->get($url)->assertOk()->assertInertia(fn ($page) => $page->where('record.can_decide', false)
+            ->where('record.voucher_pdfs.0.status', 'ready')->where('record.voucher_pdfs.0.page_count', 2)
+            ->where('record.items.0.attachments.0.id', $upload->id));
+        $this->approver->roles()->attach($this->role('cashier', 'manage'));
+        $this->actingAs($this->approver->fresh())->get($url)->assertOk()->assertInertia(fn ($page) => $page
+            ->where('approval_view', true)->missing('record.voucher_pdfs')->where('record.items.0.attachments.0.id', $upload->id));
+        $this->getJson($mini['voucher_pdfs_url'])->assertForbidden();
+        $this->get($mini['voucher_pdfs'][0]['download_url'])->assertForbidden();
+    }
+
+    public function test_approval_metadata_and_files_require_assignment_and_admin_role_even_when_originals_are_visible(): void
+    {
+        $input = $this->input([['description' => '住宿费', 'attachments' => [$this->upload()->id]]]);
+        $record = $this->submit($input);
+        $pdf = ReimbursementVoucherPdf::sole();
+        $file = app(BusinessFileStorage::class)->storeBytes('test/output.pdf', '%PDF-merged', '住宿费.pdf', 'application/pdf');
+        $pdf->forceFill(['stored_attachment_id' => $file->id, 'status' => 'ready', 'page_count' => 2])->save();
+        $status = $record['url'].'/voucher-pdfs';
+        $url = $status.'/'.$pdf->id;
+        $original = $record['items'][0]['attachments'][0]['download_url'];
+        $this->getJson($record['url'].'?approval=1')->assertOk()->assertJsonMissingPath('record.voucher_pdfs');
+        $this->getJson($status)->assertForbidden();
+        $this->get($url)->assertForbidden();
+        $this->get($original)->assertOk()->assertStreamedContent('%PDF-test');
+
+        $other = User::factory()->create();
+        $other->roles()->attach($this->admin);
+        $this->actingAs($other)->getJson($record['url'].'?approval=1')->assertOk()->assertJsonMissingPath('record.voucher_pdfs');
+        $this->getJson($status)->assertForbidden();
+        $this->getJson($url)->assertForbidden();
+        $this->actingAs($this->approver)->getJson('/reimbursements/approvals')->assertOk()
+            ->assertJsonMissingPath('records.data.0.voucher_pdfs');
+        $this->getJson($record['url'])->assertOk()->assertJsonMissingPath('record.voucher_pdfs');
+        $this->getJson($record['url'].'?approval=1')->assertOk()
+            ->assertJsonPath('record.voucher_pdfs_url', $status)
+            ->assertJsonPath('record.voucher_pdfs.0.name', 'BX-'.$record['reimbursement_id'].'-V1-住宿费.pdf')
+            ->assertJsonPath('record.voucher_pdfs.0.preview_url', $url.'?inline=1')
+            ->assertJsonPath('record.voucher_pdfs.0.download_url', $url);
+        $this->getJson($status)->assertOk()->assertJsonPath('version_id', $record['id'])->assertJsonPath('voucher_pdfs.0.page_count', 2)
+            ->assertJsonMissingPath('voucher_pdfs.0.stored_attachment_id')->assertDontSee('test/output.pdf', false);
+        foreach (['?inline=1' => 'inline', '' => 'attachment'] as $query => $disposition) {
+            $response = $this->get($url.$query)->assertOk()->assertHeader('Content-Type', 'application/pdf')
+                ->assertHeader('X-Content-Type-Options', 'nosniff')->assertStreamedContent('%PDF-merged');
+            $this->assertStringStartsWith($disposition, $response->headers->get('Content-Disposition'));
+            $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
+        }
+        Storage::disk('local')->put('test/output.pdf', '%PDF-tamper');
+        $this->getJson($url)->assertUnprocessable();
+        $this->get($original)->assertOk()->assertStreamedContent('%PDF-test');
+        $this->approver->roles()->detach($this->admin);
+        $this->actingAs($this->approver->fresh())->getJson($status)->assertForbidden();
+        $this->getJson($url)->assertForbidden();
+        $this->get($original)->assertOk();
+    }
+
+    public function test_incomplete_publication_has_no_preview_or_download_even_if_marked_ready(): void
+    {
+        $source = $this->upload();
+        $record = $this->submit($this->input([['description' => '发票', 'attachments' => [$source->id]]]));
+        $pdf = ReimbursementVoucherPdf::sole();
+        $status = $record['url'].'/voucher-pdfs';
+        $image = app(BusinessFileStorage::class)->storeBytes('test/image.jpg', 'image', '不是合并件.jpg', 'image/jpeg');
+        $this->actingAs($this->approver);
+        foreach ([null, $image->id] as $attachment) {
+            $pdf->forceFill(['status' => 'ready', 'page_count' => 1, 'stored_attachment_id' => $attachment])->save();
+            $this->getJson($status)->assertOk()->assertJsonPath('voucher_pdfs.0.status', 'failed')
+                ->assertJsonMissingPath('voucher_pdfs.0.preview_url')->assertJsonMissingPath('voucher_pdfs.0.download_url');
+            $this->get($status.'/'.$pdf->id)->assertNotFound();
+        }
+        $this->get($record['items'][0]['attachments'][0]['download_url'])->assertOk()->assertStreamedContent('%PDF-test');
+    }
+
+    public function test_withdrawal_and_resubmission_do_not_mix_versions_or_serve_another_versions_pdf(): void
+    {
+        $first = $this->submit($this->input([['description' => '柴油', 'attachments' => [$this->upload()->id]]]));
+        $this->postJson($first['url'].'/withdraw')->assertOk();
+        $second = $this->submit($this->input([['description' => '房费', 'attachments' => [$this->upload()->id]]]) + [
+            'reimbursement_id' => $first['reimbursement_id'], 'expected_version' => 1,
+        ]);
+        $this->assertSame(2, $second['number']);
+        $file = app(BusinessFileStorage::class)->storeBytes('old.pdf', '%PDF-first', 'V1.pdf', 'application/pdf');
+        $old = ReimbursementVoucherPdf::where('version_id', $first['id'])->sole();
+        $old->forceFill(['stored_attachment_id' => $file->id, 'status' => 'ready', 'page_count' => 1])->save();
+        $this->actingAs($this->approver)->getJson($second['url'].'/voucher-pdfs')->assertJsonCount(1, 'voucher_pdfs')
+            ->assertJsonPath('voucher_pdfs.0.category', '住宿费')->assertJsonPath('voucher_pdfs.0.status', 'pending');
+        $this->get($second['url'].'/voucher-pdfs/'.$old->id)->assertNotFound();
+        $this->get($first['url'].'/voucher-pdfs/'.$old->id)->assertOk()->assertStreamedContent('%PDF-first');
+        Queue::assertPushed(BuildReimbursementVoucherPdf::class, 2);
+    }
+
+    public function test_stalled_dispatch_is_recovered_only_if_a_pending_record_has_no_job(): void
+    {
+        $missing = ReimbursementVoucherPdf::factory()->create(['updated_at' => now()->subHour()]);
+        $queued = ReimbursementVoucherPdf::factory()->create(['updated_at' => now()->subHour()]);
+        ReimbursementVoucherPdf::factory()->create();
+        ReimbursementVoucherPdf::factory()->create(['status' => 'failed', 'updated_at' => now()->subHour()]);
+        DB::table('jobs')->insert([
+            'queue' => 'invoice-batches', 'payload' => json_encode(['id' => $queued->id]),
+            'attempts' => 0, 'available_at' => time(), 'created_at' => time(),
+        ]);
+        $this->artisan('reimbursements:reconcile-batches')->assertSuccessful();
+        Queue::assertPushed(BuildReimbursementVoucherPdf::class, 1);
+        Queue::assertPushed(BuildReimbursementVoucherPdf::class, fn ($job) => $job->pdfId === $missing->id);
+    }
+
+    public function test_demo_seeding_is_opt_in_and_old_records_do_not_generate_files_on_read(): void
+    {
+        $row = ['description' => '住宿', 'attachments' => [['id' => (string) Str::uuid()]]];
+        $demo = ReimbursementVersion::factory()->create(['title' => ReimbursementVoucherPdfSeeder::PREFIX.'差旅', 'items' => [$row]]);
+        $old = ReimbursementVersion::factory()->create(['items' => [$row]]);
+        foreach ([$demo, $old] as $version) {
+            DB::table('reimbursement_access')->insert(['version_id' => $version->id, 'user_id' => $this->approver->id, 'kind' => 'approver']);
+        }
+        $this->actingAs($this->approver)->getJson('/reimbursements/versions/'.$old->id.'/voucher-pdfs')
+            ->assertOk()->assertJsonCount(0, 'voucher_pdfs');
+        Queue::assertNotPushed(BuildReimbursementVoucherPdf::class);
+        $this->seed(ReimbursementVoucherPdfSeeder::class);
+        $this->seed(ReimbursementVoucherPdfSeeder::class);
+        $this->assertSame($demo->id, ReimbursementVoucherPdf::sole()->version_id);
+        Queue::assertPushed(BuildReimbursementVoucherPdf::class, 1);
+    }
+
+    public function test_unverified_sources_and_exhausted_retries_never_publish_partial_files_or_change_approval(): void
+    {
+        $this->useTemporaryWorkspace();
+        $corrupt = $this->upload();
+        $unavailable = $this->upload();
+        $record = $this->submit($this->input([
+            ['description' => '加油', 'attachments' => [$this->upload()->id, $corrupt->id]],
+            ['description' => '住宿', 'attachments' => [$unavailable->id]],
+        ]));
+        $fuel = ReimbursementVoucherPdf::where('category', '加油费')->sole();
+        $hotel = ReimbursementVoucherPdf::where('category', '住宿费')->sole();
+        $disk = Storage::disk('local');
+        $disk->put(StoredAttachment::find($corrupt->stored_attachment_id)->object_key, '%PDF-edit');
+        $disk->delete(StoredAttachment::find($unavailable->stored_attachment_id)->object_key);
+        $merger = app(VoucherPdfMerger::class);
+        (new BuildReimbursementVoucherPdf($fuel->id))->handle($merger);
+        $this->assertSame('failed', $fuel->fresh()->status);
+        $job = new BuildReimbursementVoucherPdf($hotel->id);
+        try {
+            $job->handle($merger);
+            $this->fail('A storage error should be retried.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('pending', $hotel->fresh()->status);
+            $disk->put(ReimbursementVoucherPdf::storageKey($hotel->id), 'unfinished output');
+            $job->failed($exception);
+        }
+        $this->assertSame('failed', $hotel->fresh()->status);
+        $this->assertSame([], $disk->allFiles('reimbursement-vouchers'));
+        $this->actingAs($this->approver)->getJson($record['url'].'/voucher-pdfs')->assertOk()
+            ->assertJsonMissingPath('voucher_pdfs.0.preview_url')->assertJsonMissingPath('voucher_pdfs.1.download_url');
+        $this->getJson($record['url'].'/voucher-pdfs/'.$fuel->id)->assertNotFound();
+        $this->postJson($record['url'].'/decision', ['node_index' => 0, 'decision' => 'reject', 'note' => '核对原件'])
+            ->assertOk()->assertJsonPath('record.status', 'rejected');
+    }
+
+    private function prepareDocuments(): void
+    {
+        $this->useTemporaryWorkspace();
+        $disk = Storage::disk('local');
+        $fixtures = Process::path($disk->path(''))->run(['python3', '-c', <<<'PYTHON'
+from importlib.util import find_spec
+from shutil import which
+if not find_spec('PIL') or not all(which(tool) for tool in ('pdfinfo', 'pdfunite', 'pdftoppm')):
+    raise SystemExit(77)
+from PIL import Image
+red = Image.new('RGB', (80, 50), 'red')
+red.save('two.pdf', save_all=True, append_images=[Image.new('RGB', (80, 50), 'green')])
+photo = Image.new('RGB', (80, 50), 'blue')
+orientation = photo.getexif()
+orientation[274] = 6
+photo.save('photo.jpg', exif=orientation)
+Image.new('RGBA', (60, 80), (0, 0, 0, 0)).save('transparent.png')
+PYTHON]);
+        if (in_array($fixtures->exitCode(), [77, 127], true)) {
+            $this->markTestSkipped('Local PDF integration requires Poppler and Python Pillow.');
+        }
+        $this->assertTrue($fixtures->successful(), $fixtures->errorOutput());
+    }
+
+    public function test_five_hundred_originals_are_merged_in_bounded_groups_without_losing_pages(): void
+    {
+        $this->prepareDocuments();
+        $disk = Storage::disk('local');
+        $twoPages = $disk->get('two.pdf');
+        $items = [];
+        for ($i = 0; $i < 500; $i++) {
+            $source = $i === 48 ? $this->upload($disk->get('photo.jpg'), 'image/jpeg') : $this->upload($twoPages);
+            $items[] = ['description' => '住宿费', 'attachments' => [$source->id]];
+        }
+        $record = $this->submit($this->input($items));
+        $pdf = ReimbursementVoucherPdf::sole();
+        Queue::assertPushed(BuildReimbursementVoucherPdf::class, 1);
+        (new BuildReimbursementVoucherPdf($pdf->id))->handle(app(VoucherPdfMerger::class));
+        $this->assertSame('ready', $pdf->refresh()->status);
+        $this->assertSame(500, $pdf->original_count);
+        $this->assertSame(999, $pdf->page_count);
+        $this->assertSame(60000, $record['total_cents']);
+        $this->assertCount(1, $disk->allFiles('reimbursement-vouchers'));
+        $this->assertEmpty(array_filter($disk->directories(), fn (string $path): bool => str_starts_with($path, 'job-')));
+        $check = Process::path($disk->path(''))->run(['pdfinfo', '-f', '97', '-l', '97', $pdf->storedAttachment->object_key]);
+        $this->assertTrue($check->successful(), $check->errorOutput());
+        $this->assertMatchesRegularExpression('/Page\s+97 size:\s+[0-9.]+ x 842\b/', $check->output());
+    }
+
+    public function test_database_queue_serializes_and_runs_a_large_photo_task_after_submission_commits(): void
+    {
+        $this->prepareDocuments();
+        $queue = Queue::fakeExcept(BuildReimbursementVoucherPdf::class)->queue->connection('invoice_batches');
+        $disk = Storage::disk('local');
+        $image = Process::path($disk->path(''))->run([
+            'python3', '-c', "from PIL import Image; Image.new('RGB', (4100, 3100), 'green').save('large.png', compress_level=0)",
+        ]);
+        $this->assertTrue($image->successful(), $image->errorOutput());
+        $stored = app(BusinessFileStorage::class)->upload(new UploadedFile($disk->path('large.png'), '凭证.png', test: true));
+        $this->assertGreaterThan(32 * 1024 * 1024, $stored->size);
+        $upload = ReimbursementUpload::factory()->create(['user_id' => $this->owner->id, 'stored_attachment_id' => $stored->id]);
+        $record = $this->submit($this->input([['description' => '客房费', 'attachments' => [$upload->id]]]));
+        $this->assertSame('pending', ReimbursementVoucherPdf::sole()->status);
+        $this->assertSame(1, $queue->size());
+        $queued = $queue->pop();
+        $this->assertNotNull($queued);
+        $queued->fire();
+        $this->assertSame(0, $queue->size());
+        $metadata = $this->actingAs($this->approver)->getJson($record['url'].'/voucher-pdfs')
+            ->assertOk()->assertJsonPath('voucher_pdfs.0.status', 'ready')->assertJsonPath('voucher_pdfs.0.page_count', 1)
+            ->json('voucher_pdfs.0');
+        $output = $this->get($metadata['preview_url'])->assertOk()->streamedContent();
+        $this->assertStringStartsWith('%PDF-', $output);
+        $this->assertSame($metadata['size'], strlen($output));
+        $this->assertSame($stored->sha256, hash_file('sha256', $disk->path($stored->object_key)));
+    }
+
+    public function test_single_original_retains_pdf_bytes_and_single_image_yields_one_page_without_altering_the_zip(): void
+    {
+        $this->prepareDocuments();
+        $disk = Storage::disk('local');
+        $pdf = $this->upload($disk->get('two.pdf'));
+        $photo = $this->upload($disk->get('photo.jpg'), 'image/jpeg');
+        $record = $this->submit($this->input([
+            ['description' => '燃油费', 'attachments' => [$pdf->id]],
+            ['description' => '客房费', 'attachments' => [$photo->id]],
+        ]));
+        $merger = app(VoucherPdfMerger::class);
+        foreach (ReimbursementVoucherPdf::all() as $part) {
+            (new BuildReimbursementVoucherPdf($part->id))->handle($merger);
+        }
+        $parts = ReimbursementVoucherPdf::all()->keyBy('category');
+        $this->assertSame(1, $parts['住宿费']->page_count);
+        $this->assertSame(2, $parts['加油费']->page_count);
+        $this->assertSame($disk->get('two.pdf'), $disk->get($parts['加油费']->storedAttachment->object_key));
+        $this->assertSame($disk->get('photo.jpg'), $disk->get(StoredAttachment::findOrFail($photo->stored_attachment_id)->object_key));
+        $download = $this->actingAs($this->approver)->get($record['zip_url'])->assertOk();
+        $archive = new ZipArchive;
+        $path = $download->baseResponse->getFile()->getPathname();
+        $this->assertTrue($archive->open($path));
+        $this->assertSame(2, $archive->numFiles);
+        $this->assertSame($disk->get('two.pdf'), $archive->getFromIndex(0));
+        $this->assertSame($disk->get('photo.jpg'), $archive->getFromIndex(1));
+        $archive->close();
+        unlink($path);
+    }
+
+    public function test_real_pdf_and_photos_merge_in_order_while_an_invalid_category_is_isolated(): void
+    {
+        $this->prepareDocuments();
+        $disk = Storage::disk('local');
+        $multi = $this->upload($disk->get('two.pdf'));
+        $photo = $this->upload($disk->get('photo.jpg'), 'image/jpeg');
+        $png = $this->upload($disk->get('transparent.png'), 'image/png');
+        $record = $this->submit($this->input([
+            ['description' => '汽油', 'attachments' => [$multi->id, $photo->id]],
+            ['description' => '住宿', 'attachments' => [$this->upload()->id]],
+            ['description' => '柴油', 'attachments' => [$png->id]],
+        ]));
+        $merger = app(VoucherPdfMerger::class);
+        $fuel = ReimbursementVoucherPdf::where('category', '加油费')->sole();
+        $hotel = ReimbursementVoucherPdf::where('category', '住宿费')->sole();
+        (new BuildReimbursementVoucherPdf($hotel->id))->handle($merger);
+        $this->assertSame('failed', $hotel->fresh()->status);
+        $job = new BuildReimbursementVoucherPdf($fuel->id);
+        $job->handle($merger);
+        $job->handle($merger);
+        $job->failed(new RuntimeException('Late failure'));
+        $this->assertSame('ready', $fuel->refresh()->status);
+        $this->assertSame(4, $fuel->page_count);
+        $this->assertSame(3, $fuel->original_count);
+        $this->assertDatabaseCount('stored_attachments', 5);
+        $this->assertCount(1, $disk->allFiles('reimbursement-vouchers'));
+        $key = $fuel->storedAttachment->object_key;
+        $this->assertSame('private', $disk->getVisibility($key));
+        $this->assertSame($disk->get('two.pdf'), $disk->get(StoredAttachment::find($multi->stored_attachment_id)->object_key));
+        $this->actingAs($this->approver)->get($record['url'].'/voucher-pdfs/'.$fuel->id)
+            ->assertOk()->assertStreamedContent($disk->get($key));
+        $render = Process::path($disk->path(''))->run(['pdftoppm', '-scale-to', '80', '-png', $key, 'page']);
+        $this->assertTrue($render->successful(), $render->errorOutput());
+        $proof = Process::path($disk->path(''))->run(['python3', '-c', <<<'PYTHON'
+from PIL import Image
+for i, expected in enumerate([(255,0,0), (0,128,0), (0,0,255), (255,255,255)], 1):
+    page = Image.open(f'page-{i}.png').convert('RGB')
+    assert (page.height > page.width) == (i > 2)
+    actual = page.getpixel((page.width // 2, page.height // 2))
+    assert all(abs(a - b) < 8 for a, b in zip(actual, expected))
+PYTHON]);
+        $this->assertTrue($proof->successful(), $proof->errorOutput());
+    }
+}

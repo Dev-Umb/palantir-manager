@@ -1,0 +1,47 @@
+## ADDED Requirements
+
+### Requirement: Versioned voucher PDF per expense category
+The system SHALL prepare one private PDF per category containing originals after a new reimbursement version commits. It MUST retain all source records and existing totals, approval rules and notices.
+
+#### Scenario: Ordered mixed inputs
+- **WHEN** submitted expenses contain multi-page PDFs and JPEG or PNG photos
+- **THEN** each category PDF contains all pages in expense and attachment order with each image as one correctly oriented page, including categories with a single original
+
+#### Scenario: Shared and missing originals
+- **WHEN** the same upload is referenced by multiple expenses
+- **THEN** it appears once in each applicable category, with no additional expense, no file borrowed from another category and no PDF for an empty group
+
+#### Scenario: Categorization and corrections
+- **WHEN** an expense has an explicit category, a recognized description or ambiguous text
+- **THEN** explicit corrections take precedence, existing summary rules apply otherwise and ambiguous items stay under 其他费用
+
+#### Scenario: Submission replay and revisions
+- **WHEN** a submission is rolled back, retried, withdrawn or resubmitted
+- **THEN** no job survives rollback, a replay produces no duplicate output and each new version has its own source and output set
+
+#### Scenario: Interrupted or failed conversion
+- **WHEN** an input cannot be verified or merged, or storage fails
+- **THEN** no partial file is served, retries are bounded, failed categories retain original access and other categories and approval decisions proceed independently
+
+### Requirement: Protected mini program and Web approval previews and downloads
+Assigned administrator approvers SHALL be able to preview or download each ready PDF from the corresponding summary row on both the WeChat mini program and Web, and independently access individual originals.
+
+#### Scenario: Web approval detail
+- **WHEN** an assigned administrator views a version with category PDFs in the Web application
+- **THEN** the original expense section shows category totals, counts, preview and download controls, original fields and individual file actions under each category, while retaining the originals ZIP, decision area, progress, version selection and CC information
+
+#### Scenario: Pending and completed approvals
+- **WHEN** an assigned administrator opens a pending or completed approval
+- **THEN** each available group displays the original count, progress or page count, ready file actions and expandable expense originals, and completed details stay read-only
+
+#### Scenario: Background update
+- **WHEN** a file completes while the page is visible
+- **THEN** status updates without clearing the approval note or toggling expanded groups, and hiding the page or changing accounts prevents stale updates or file actions
+
+#### Scenario: Access denied or mismatched
+- **WHEN** a user lacks the administrator role or version assignment, or requests an output under a different version
+- **THEN** protected metadata and file content are unavailable and no private object keys are exposed
+
+#### Scenario: Legacy and personal views
+- **WHEN** a user views personal reimbursements, an old version without generated PDFs or an older client
+- **THEN** the original item details, individual preview and download, full originals list, ZIP and decision boundaries remain unchanged
