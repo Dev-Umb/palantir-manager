@@ -7,6 +7,10 @@ The system SHALL prepare one private PDF per category containing originals after
 - **WHEN** submitted expenses contain multi-page PDFs and JPEG or PNG photos
 - **THEN** each category PDF contains all pages in expense and attachment order with each image as one correctly oriented page, including categories with a single original
 
+#### Scenario: A PDF form conflicts with another document
+- **WHEN** every source is readable but a multi-document merge fails with PDF forms in the group
+- **THEN** the merger may retry once with each form page rendered as displayed, including visible non-printing fields, preserving page order and verifying the complete page count. Individual originals remain unchanged and a failed retry never publishes partial pages.
+
 #### Scenario: Shared and missing originals
 - **WHEN** the same upload is referenced by multiple expenses
 - **THEN** it appears once in each applicable category, with no additional expense, no file borrowed from another category and no PDF for an empty group
