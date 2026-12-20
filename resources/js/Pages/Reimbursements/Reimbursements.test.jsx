@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import Show from './Show';
 import Drafts from './Drafts';
@@ -10,9 +10,10 @@ import Workflow from './Workflow';
 import { router } from '@inertiajs/react';
 vi.mock('@inertiajs/react', () => ({ Head: () => null, Link: ({ children, ...props }) => <a {...props}>{children}</a>, router: { get: vi.fn() } }));
 vi.mock('../../Components/Layout', () => ({ default: ({ children }) => <div>{children}</div> }));
+vi.mock('../../Components/PdfAttachment', () => ({ default: ({ data }) => <canvas aria-label={`PDF 阅读器 ${data.byteLength} 字节`} /> }));
 const record = { id: 1, reimbursement_id: 1, number: 1, title: '客户拜访', type: '差旅交通', note: '出差', total_cents: 30, owner: { name: '业务员' }, status: 'pending', created_at: '2026-10-28T08:00:00Z', can_decide: true, node_index: 0, url: '/reimbursements/versions/1', zip_url: '/zip', versions: [{ number: 1, url: '/v1' }], flow: { nodes: [{ name: '经理审批', mode: 'any', people: [{ id: 2, name: '经理' }] }], cc: [] }, cc: [], decisions: [], items: [{ description: '交通', cents: 30, attachments: [{ id: 'a', name: '发票.pdf', mime: 'application/pdf', size: 100, preview_url: '/preview', download_url: '/download' }] }] };
 const response = (data) => ({ ok: true, json: async () => data, blob: async () => new Blob(['pdf']) });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 it('keeps information and actions expanded, only three sections collapsible and preview on demand', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => response({})));
     URL.createObjectURL = vi.fn(() => 'blob:preview'); URL.revokeObjectURL = vi.fn();
@@ -288,4 +289,182 @@ it('confirms approval and refreshes changed permissions without repeating the de
     expect(fetch).toHaveBeenLastCalledWith(record.url, expect.objectContaining({ method: 'GET' }));
     expect(screen.getByText('审批权限已变化')).toBeVisible();
     expect(screen.getByRole('button', { name: '预览 发票.pdf' })).toBeVisible();
+});
+
+const merged = {
+    category: '加油费', rows: [0, 2], original_count: 1, status: 'ready', page_count: 3,
+    name: 'BX-1-V1-加油费.pdf', preview_url: '/merged?inline=1', download_url: '/merged', size: 3,
+};
+const hotel = { category: '住宿费', rows: [1], original_count: 1, status: 'pending' };
+const grouped = {
+    ...record, total_cents: 120, voucher_pdfs: [hotel, merged], voucher_pdfs_url: '/pdfs',
+    items: [
+        { ...record.items[0], description: '燃油费', invoice_date: '2026-12-10', evidence_source: { candidate_id: '2-1' } },
+        { description: '住宿', cents: 45, kind: 'receipt', voucher_label: '收据', payment_date: '2026-12-11',
+            attachments: [{ id: 'b', name: '凭证.jpg', mime: 'image/jpeg', size: 20, preview_url: '/photo', download_url: '/photo-file' }] },
+        { ...record.items[0], description: '加油补充', cents: 15 },
+        { description: '打印费', cents: 30, attachments: [] },
+    ],
+};
+const button = name => screen.getByRole('button', { name });
+const tick = delay => act(() => vi.advanceTimersByTimeAsync(delay));
+
+it('distinguishes unfilled manual amounts from zero while keeping the category PDF accessible', () => {
+    const manual = {
+        ...record, total_cents: 0, items: [{ ...record.items[0], cents: null, amount: null }],
+        voucher_pdfs: [{ ...merged, rows: [0] }],
+    };
+    render(<Show approval_ui record={manual} />);
+    const group = screen.getByRole('region', { name: '加油费' });
+    expect(group).toHaveTextContent('金额未填');
+    expect(group).not.toHaveTextContent('¥0.00');
+    expect(button('预览加油费合并 PDF')).toBeVisible();
+    fireEvent.click(button('加油费 · 明细与原件'));
+    expect(screen.getAllByText('金额未填')).toHaveLength(2);
+    expect(button('下载 发票.pdf')).toBeVisible();
+});
+
+it('places one verified PDF in the correct category and retains all item fields, amounts and individual file actions', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response({})));
+    URL.createObjectURL = vi.fn(() => 'blob:merged');
+    URL.revokeObjectURL = vi.fn();
+    const { container } = render(<Show approval_ui record={grouped} />);
+    expect(container.querySelectorAll('details')).toHaveLength(3);
+    const totals = screen.getByLabelText('费用分类汇总');
+    expect(totals).toHaveTextContent('3 类费用 · 4 笔明细');
+    const fuel = screen.getByRole('region', { name: '加油费' });
+    expect(fuel).toHaveTextContent('2 笔 · 1 份原件 · 3 页');
+    expect(fuel).toHaveTextContent('¥0.45');
+    expect(screen.getByText('未附凭证')).toBeVisible();
+    expect(screen.getByText('4. 打印费')).toBeVisible();
+    expect(screen.queryByText('1. 燃油费')).toBeNull();
+    expect(screen.queryByRole('button', { name: '下载住宿费合并 PDF' })).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.click(button('预览加油费合并 PDF'));
+    expect(await screen.findByLabelText('PDF 阅读器 3 字节')).toBeVisible();
+    expect(screen.getByText(merged.name)).toBeVisible();
+    expect(fetch).toHaveBeenCalledWith(merged.preview_url, expect.objectContaining({ credentials: 'same-origin' }));
+    expect(screen.getByRole('link', { name: '下载 PDF' })).toHaveAttribute('download', merged.name);
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:merged');
+    fireEvent.click(button('加油费 · 明细与原件'));
+    expect(screen.getByText('1. 燃油费')).toBeVisible();
+    expect(screen.getByText('3. 加油补充')).toBeVisible();
+    expect(screen.getByText('开票日期：2026-12-10')).toBeVisible();
+    expect(screen.getByText('凭证来源：第 2 页 · 凭证 1')).toBeVisible();
+    expect(screen.getAllByRole('button', { name: '下载 发票.pdf' })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole('button', { name: '预览 发票.pdf' })[0]);
+    expect(await screen.findByLabelText('PDF 阅读器 3 字节')).toBeVisible();
+    expect(fetch).toHaveBeenLastCalledWith('/preview', expect.anything());
+    fireEvent.click(button('关闭'));
+    fireEvent.click(button('住宿费 · 明细与原件'));
+    expect(screen.getByText('票据类型：收据')).toBeVisible();
+    expect(screen.getByText('支付日期：2026-12-11')).toBeVisible();
+    fireEvent.click(button('预览 凭证.jpg'));
+    expect(await screen.findByAltText('凭证.jpg')).toBeVisible();
+    expect(fetch).toHaveBeenLastCalledWith('/photo', expect.anything());
+    fireEvent.click(button('关闭'));
+    fireEvent.click(button('加油费 · 收起明细'));
+    expect(screen.queryByText('1. 燃油费')).toBeNull();
+    expect(button('打回给申请人')).toBeVisible();
+});
+
+it('downloads the exact merged filename, individual originals and originals ZIP, but never exports an incomplete PDF', async () => {
+    const names = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () { names.push(this.download); });
+    vi.stubGlobal('fetch', vi.fn(async () => response({})));
+    URL.createObjectURL = vi.fn(() => 'blob:file');
+    URL.revokeObjectURL = vi.fn();
+    render(<Show approval_ui record={grouped} />);
+    fireEvent.click(button('住宿费 · 明细与原件'));
+    for (const [label, url, name] of [
+        ['下载加油费合并 PDF', '/merged', merged.name],
+        ['下载 凭证.jpg', '/photo-file', '凭证.jpg'],
+        ['一键下载全部发票（ZIP）', '/zip', 'BX-1-V1-发票.zip'],
+    ]) {
+        fireEvent.click(button(label));
+        await waitFor(() => expect(button(label)).toBeEnabled());
+        expect(fetch).toHaveBeenLastCalledWith(url, expect.anything());
+        expect(names.at(-1)).toBe(name);
+    }
+    fetch.mockResolvedValueOnce({ ok: true, blob: async () => new Blob(['x']) });
+    fireEvent.click(button('下载加油费合并 PDF'));
+    expect(await screen.findByText(/合并件下载不完整/)).toBeVisible();
+    expect(names).toHaveLength(3);
+});
+
+it('refreshes only visible pending groups without erasing opinions or closing expanded originals, then stops on failure', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(response({ version_id: 1, voucher_pdfs: [merged, { ...hotel, status: 'failed' }] })));
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    render(<Show approval_ui record={grouped} />);
+    fireEvent.change(screen.getByLabelText('审批意见'), { target: { value: '已核对原件' } });
+    fireEvent.click(button('住宿费 · 明细与原件'));
+    await tick(4500);
+    expect(fetch).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+    await tick(3000);
+    expect(fetch).toHaveBeenCalledWith('/pdfs', expect.anything());
+    expect(screen.getByText(/正在合并/)).toBeVisible();
+    await tick(5000);
+    expect(screen.getByText('合并失败，请查看原件')).toBeVisible();
+    expect(button('下载 凭证.jpg')).toBeVisible();
+    expect(screen.getByLabelText('审批意见')).toHaveValue('已核对原件');
+    expect(button('同意')).toBeEnabled();
+    expect(button('预览加油费合并 PDF')).toBeVisible();
+    await tick(30000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('discards delayed status results on version changes and hides voucher actions after access loss', async () => {
+    vi.useFakeTimers();
+    let finish;
+    vi.stubGlobal('fetch', vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+        .mockResolvedValueOnce({ ok: false, status: 403 }));
+    const { rerender } = render(<Show approval_ui record={grouped} />);
+    await tick(3000);
+    rerender(<Show approval_ui record={{ ...record, id: 2 }} />);
+    expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    await act(async () => finish(response({ version_id: 1, voucher_pdfs: [merged] })));
+    expect(screen.queryByText('预览合并 PDF')).toBeNull();
+    expect(button('预览 发票.pdf')).toBeVisible();
+    rerender(<Show approval_ui record={grouped} />);
+    await tick(3000);
+    expect(screen.queryByText('预览合并 PDF')).toBeNull();
+    expect(screen.queryByRole('button', { name: '同意' })).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('审批权限或记录已变化');
+    await tick(30000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('keeps finished approvals readable and pending voucher updates alive when the decision response has no voucher fields', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const done = { ...grouped, can_decide: false, status: 'approved', node_index: 1 };
+    delete done.voucher_pdfs;
+    delete done.voucher_pdfs_url;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response({ record: done }))
+        .mockResolvedValueOnce(response({ version_id: 1, voucher_pdfs: [merged, { ...merged, ...hotel, status: 'ready', name: '住宿.pdf' }] })));
+    render(<Show approval_ui record={grouped} />);
+    await act(async () => fireEvent.click(button('同意')));
+    expect(screen.getByText('审批已通过，不代表已付款。')).toBeVisible();
+    expect(button('下载加油费合并 PDF')).toBeVisible();
+    await tick(3000);
+    expect(button('下载住宿费合并 PDF')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '同意' })).toBeNull();
+    await tick(15000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('preserves the ordinary detail and does not poll in a read-only cashier or personal view', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn());
+    render(<Show approval_view record={grouped} />);
+    expect(screen.queryByText('预览合并 PDF')).toBeNull();
+    expect(button('下载 凭证.jpg')).toBeVisible();
+    expect(button('一键下载全部发票')).toBeVisible();
+    await tick(20000);
+    expect(fetch).not.toHaveBeenCalled();
 });

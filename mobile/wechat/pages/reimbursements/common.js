@@ -44,10 +44,16 @@ function expenseCategory(item) {
  if (firstLine !== (candidate?.description || '').split('\n')[0].trim()) return otherCategory;
  return ({'加油费':'加油费','高速费':'高速过路费','住宿费':'住宿费','话费':'通信话费','客户招待':'餐饮招待费'})[candidate.type] || otherCategory;
 }
-function expenseSummary(items) {
+function expenseSummary(items, voucherPdfs = []) {
  const grouped = new Map(), allFiles = new Set();
+ const categories = new Map(), pdfs = new Map();
+ for(const pdf of voucherPdfs){
+  if(!categoryLabels.includes(pdf.category) || !Array.isArray(pdf.rows))continue;
+  pdfs.set(pdf.category,pdf);
+  for(const i of pdf.rows)categories.set(i,pdf.category);
+ }
  items.forEach((item, i) => {
-  const category = expenseCategory(item);
+  const category = categories.get(i) || expenseCategory(item);
   if (!grouped.has(category)) grouped.set(category, { description:category, cents:0, count:0, pending:0, rows:[], files:new Set() });
   const group = grouped.get(category);
   group.rows.push(i);
@@ -62,7 +68,9 @@ function expenseSummary(items) {
  });
  const groups = [...expenseCategories.map(([label]) => label), otherCategory].filter(label => grouped.has(label)).map(label => {
   const { files, ...group } = grouped.get(label);
-  return {...group, fileCount:files.size, open:allFiles.size<=attachmentFoldLimit, total:money(group.cents)};
+  const pdf = pdfs.get(label);
+  const merged = pdf && pdf.original_count===files.size && files.size>0;
+  return {...group, fileCount:files.size, open:!merged && allFiles.size<=attachmentFoldLimit, total:money(group.cents), ...(merged?{pdf}:{})};
  });
  return {groups, attachmentCount:allFiles.size};
 }
@@ -76,7 +84,7 @@ function display(r){
  (r.items||[]).forEach((item,i)=>(item.attachments||[]).forEach((file,j)=>{
   if(!originals.has(file.id))originals.set(file.id,{id:file.id,name:file.name,i,j});
  }));
- return {...r,originals:Array.from(originals.values()),expenseSummary:expenseSummary(r.items||[]),versions:(r.versions||[]).map(v=>({...v,id:v.url.split('/').pop()})),state:states[r.status],total:money(r.total_cents),date:(r.created_at||'').slice(0,10),items:(r.items||[]).map(i=>({...i,shortDescription:shortDescription(i.description),total:i.cents == null ? null : money(i.cents),attachments:i.attachments.map(a=>({...a,kind:a.mime==='application/pdf'?'PDF':'图片'}))})),nodes:(r.flow?.nodes||[]).map((n,i)=>({...n,tone:nodeTone(r.status,i,r.node_index),peopleText:n.people.map(p=>p.name).join('、'),state:i<r.node_index?'已通过':i===r.node_index?states[r.status]:r.status==='withdrawn'?'未执行':'待处理',decisions:(r.decisions||[]).filter(d=>d.node===i).map(d=>({...d,label:d.decision==='approve'?'同意':'驳回'}))})),financeCc:r.flow?.finance_cc?(r.flow.finance_cc.map(p=>p.name).join('、')||'无可用财务账号'):'',fixedCc:(r.flow?.cc||[]).map(p=>p.name).join('、')||'无',extraCc:(r.cc||[]).map(p=>p.name).join('、')||'无'};}
+ return {...r,originals:Array.from(originals.values()),expenseSummary:expenseSummary(r.items||[],r.voucher_pdfs||[]),versions:(r.versions||[]).map(v=>({...v,id:v.url.split('/').pop()})),state:states[r.status],total:money(r.total_cents),date:(r.created_at||'').slice(0,10),items:(r.items||[]).map(i=>({...i,shortDescription:shortDescription(i.description),total:i.cents == null ? null : money(i.cents),attachments:i.attachments.map(a=>({...a,kind:a.mime==='application/pdf'?'PDF':'图片'}))})),nodes:(r.flow?.nodes||[]).map((n,i)=>({...n,tone:nodeTone(r.status,i,r.node_index),peopleText:n.people.map(p=>p.name).join('、'),state:i<r.node_index?'已通过':i===r.node_index?states[r.status]:r.status==='withdrawn'?'未执行':'待处理',decisions:(r.decisions||[]).filter(d=>d.node===i).map(d=>({...d,label:d.decision==='approve'?'同意':'驳回'}))})),financeCc:r.flow?.finance_cc?(r.flow.finance_cc.map(p=>p.name).join('、')||'无可用财务账号'):'',fixedCc:(r.flow?.cc||[]).map(p=>p.name).join('、')||'无',extraCc:(r.cc||[]).map(p=>p.name).join('、')||'无'};}
 const files=new Set();api.onClear(()=>{files.forEach(p=>wx.getFileSystemManager().unlink({filePath:p,fail(){}}));files.clear();});
 async function download(url,name){const epoch=api.epoch();const data=await api.request(url,'GET',undefined,false,true);if(epoch!==api.epoch())throw Error('账号已变化');const path=wx.env.USER_DATA_PATH+'/'+Date.now()+'-'+name.replace(/[\/\\\x00-\x1f]/g,'_');await new Promise((resolve,reject)=>wx.getFileSystemManager().writeFile({filePath:path,data,success:resolve,fail:()=>reject(Error('保存失败，请检查可用空间'))}));if(epoch!==api.epoch()){wx.getFileSystemManager().unlink({filePath:path,fail(){}});throw Error('账号已变化');}files.add(path);await new Promise((resolve,reject)=>wx.shareFileMessage({filePath:path,fileName:name,success:resolve,fail:()=>reject(Error('已取消或无法导出文件，可重试'))}));}
 function validInvoiceDate(value){if(!/^\d{4}-\d{2}-\d{2}$/.test(value||''))return false;const d=new Date(value+'T00:00:00Z');return !Number.isNaN(d.getTime()) && d.toISOString().slice(0,10)===value;}

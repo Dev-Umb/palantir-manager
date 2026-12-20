@@ -1,5 +1,84 @@
 const api=require('../../services/api'),u=require('../../utils/page'),oa=require('./common'),attachments=require('../../services/attachments');
-Page({data:{record:null,loading:false,error:'',progress:true,cc:true,busy:false,canApprove:false,decisionNote:'',decisionResult:''},onLoad(o){this.id=o.id;this.approvalEntry=o.approval==='1';this.completed=o.completed==='1';u.attach(this,{record:null,showOriginals:false,approvalEntry:false,rejectSheet:false,canApprove:false,decisionNote:'',decisionResult:'',busy:false});},onUnload:u.unload,onShow(){if(u.requireLogin())this.refresh();},refresh(){if(this.data.busy)return;this.setData({canApprove:false,record:null});return u.run(this,async()=>{await api.session();const record=oa.display((await api.request('/reimbursements/versions/'+this.id)).record);return {record,approvalEntry:this.approvalEntry && oa.isAdmin(),canApprove:this.approvalEntry&&!this.completed&&oa.isAdmin()&&record.can_decide};});},toggle(e){const k=e.currentTarget.dataset.key;this.setData({[k]:!this.data[k]});},version(e){u.navigate('/pages/reimbursements/detail?id='+e.currentTarget.dataset.id+(this.approvalEntry?'&approval=1':'')+(this.completed?'&completed=1':''));},resubmit(){
+
+function displayRecord(raw,approvalEntry,previous){
+ const record=oa.display(approvalEntry?raw:{...raw,voucher_pdfs:[],voucher_pdfs_url:null});
+ if(approvalEntry && previous?.id===record.id && record.voucher_pdfs?.length){
+  for(const group of record.expenseSummary.groups){
+   const old=previous.expenseSummary.groups.find(g=>g.description===group.description);
+   if(old)group.open=old.open;
+  }
+ }
+ return record;
+}
+
+Page({
+ data:{record:null,loading:false,error:'',progress:true,cc:true,busy:false,canApprove:false,decisionNote:'',decisionResult:''},
+ onLoad(o){
+  this.id=o.id;
+  this.approvalEntry=o.approval==='1';
+  this.completed=o.completed==='1';
+  this.hidden=false;
+  u.attach(this,{record:null,showOriginals:false,approvalEntry:false,rejectSheet:false,canApprove:false,decisionNote:'',decisionResult:'',busy:false});
+  this.releasePdfUpdates=api.onClear(()=>this.stopPdfUpdates());
+ },
+ onUnload(){this.hidden=true;this.stopPdfUpdates();this.releasePdfUpdates?.();u.unload.call(this);},
+ onHide(){this.hidden=true;this.stopPdfUpdates();},
+ onShow(){
+  this.hidden=false;
+  if(this.data.busy)return this.schedulePdfUpdates();
+  if(u.requireLogin())return this.refresh();
+ },
+ async refresh(){
+  if(this.data.busy)return;
+  this.stopPdfUpdates();
+  const previous=this.data.record;
+  this.setData({canApprove:false,record:null});
+  await u.run(this,async()=>{
+   await api.session();
+   const approvalEntry=this.approvalEntry && oa.isAdmin();
+   const result=await api.request('/reimbursements/versions/'+this.id+(approvalEntry?'?approval=1':''));
+   const record=displayRecord(result.record,approvalEntry,previous);
+   return {record,approvalEntry,canApprove:approvalEntry&&!this.completed&&record.can_decide};
+  });
+  this.schedulePdfUpdates();
+ },
+ stopPdfUpdates(){
+  if(this.pdfTimer!=null)clearTimeout(this.pdfTimer);
+  this.pdfTimer=null;
+  this.pdfSequence=(this.pdfSequence||0)+1;
+ },
+ schedulePdfUpdates(delay=3000){
+  const record=this.data.record;
+  if(this.hidden || this.pdfTimer!=null || !this.data.approvalEntry || !record?.voucher_pdfs_url ||
+     !record.voucher_pdfs?.some(pdf=>pdf.status==='pending'))return;
+  const epoch=api.epoch(), token=this.pdfSequence, id=record.id, url=record.voucher_pdfs_url;
+  const current=()=>epoch===api.epoch() && token===this.pdfSequence && !this.hidden &&
+   this.data.approvalEntry && oa.isAdmin() && this.data.record?.id===id;
+  this.pdfTimer=setTimeout(async()=>{
+   try{
+    if(!current())return;
+    const result=await api.request(url);
+    if(!current() || result.version_id!==id || !Array.isArray(result.voucher_pdfs))return;
+    const pdfs=result.voucher_pdfs;
+    const groups=this.data.record.expenseSummary.groups.map(group=>{
+     const pdf=pdfs.find(p=>p.category===group.description && p.original_count===group.fileCount);
+     return group.pdf && pdf ? {...group,pdf} : group;
+    });
+    this.setData({'record.voucher_pdfs':pdfs,'record.expenseSummary.groups':groups});
+   }catch(error){
+    if(!current())return;
+    if(error.status===403 || error.status===404){
+     this.setData({canApprove:false,record:null,approvalEntry:false,rejectSheet:false,error:'审批权限或记录已变化，请刷新'});
+    }
+   }finally{
+    if(token===this.pdfSequence)this.pdfTimer=null;
+    if(current())this.schedulePdfUpdates(Math.min(delay+2000,15000));
+   }
+  },delay);
+ },
+ toggle(e){const k=e.currentTarget.dataset.key;this.setData({[k]:!this.data[k]});},
+ version(e){u.navigate('/pages/reimbursements/detail?id='+e.currentTarget.dataset.id+(this.approvalEntry?'&approval=1':'')+(this.completed?'&completed=1':''));},
+ resubmit(){
   if(!this.data.record?.can_resubmit || this.approvalEntry)return;
   const draft=this.data.record.withdrawal_draft_id;
   u.navigate('/pages/reimbursements/form?'+(draft?'draft='+draft:'id='+this.id));
@@ -46,7 +125,10 @@ Page({data:{record:null,loading:false,error:'',progress:true,cc:true,busy:false,
    sent=true;
    const response=await api.request('/reimbursements/versions/'+record.id+'/decision','POST',{node_index:record.node_index,decision,note});
    if(!current())return;
-   const updated=oa.display(response.record);
+   const previous=this.data.record;
+   const pdfs=previous?.id===response.record.id && previous.voucher_pdfs ? {voucher_pdfs:previous.voucher_pdfs,voucher_pdfs_url:previous.voucher_pdfs_url} : {};
+   if(!previous || !this.data.approvalEntry || !oa.isAdmin())return;
+   const updated=displayRecord({...response.record,...pdfs},true,previous);
    this.setData({rejectSheet:false,record:updated,canApprove:this.approvalEntry&&oa.isAdmin()&&updated.can_decide,decisionNote:'',decisionResult:decision==='approve'?'已提交通过意见':'已驳回'});
   }catch(error){
    if(current()){
@@ -60,6 +142,33 @@ Page({data:{record:null,loading:false,error:'',progress:true,cc:true,busy:false,
    if(epoch===api.epoch()&&this.sequence===sequence+1)this.setData({error:message});
   }
  },
+ async voucher(e){
+  if(this.data.busy || !this.data.approvalEntry || !oa.isAdmin())return;
+  const {category,action}=e.currentTarget.dataset;
+  const pdf=this.data.record?.expenseSummary.groups.find(group=>group.description===category)?.pdf;
+  if(!pdf || pdf.status!=='ready' || !['preview','download'].includes(action))return;
+  const sequence=this.sequence,epoch=api.epoch(),id=this.data.record.id;
+  const isCurrent=()=>!this.hidden && this.sequence===sequence && api.epoch()===epoch &&
+   this.data.approvalEntry && this.data.record?.id===id && oa.isAdmin();
+  const file={name:pdf.name,mime:'application/pdf',kind:'pdf',size:pdf.size,
+   content_url:action==='preview'?pdf.preview_url:pdf.download_url};
+  this.setData({busy:true,error:''});
+  try{
+   if(action==='preview')await attachments.open(file,{showMenu:true,isCurrent,voucher:true});
+   else await attachments.exportPdf(file,{isCurrent,voucher:true});
+  }catch(error){
+   if(isCurrent()){
+    const message=error.message || '合并件暂不可用，请展开费用查看原件';
+    this.setData({error:message});
+    wx.showToast({title:message,icon:'none'});
+   }
+  }finally{
+   if(sequence===this.sequence && epoch===api.epoch()){
+    this.setData({busy:false});
+    this.schedulePdfUpdates();
+   }
+  }
+ },
  async file(e){
   if(this.data.busy)return;
   const {i,j,action}=e.currentTarget.dataset;
@@ -70,6 +179,7 @@ Page({data:{record:null,loading:false,error:'',progress:true,cc:true,busy:false,
   this.setData({busy:true,error:''});
   try{
    if(action==='preview')await attachments.open({...attachment,content_url:file.preview_url},{showMenu:true,isCurrent});
+   else if(action==='download' && this.data.approvalEntry && attachment.kind==='pdf')await attachments.exportPdf({...attachment,content_url:file.download_url},{isCurrent});
    else await attachments.share({...attachment,content_url:file.download_url},{isCurrent});
   }catch(error){
    if(isCurrent()){

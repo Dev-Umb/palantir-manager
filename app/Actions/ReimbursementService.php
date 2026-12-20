@@ -26,7 +26,13 @@ use Illuminate\Validation\ValidationException;
 
 class ReimbursementService
 {
-    public function __construct(private ReimbursementBatchService $batches, private ReimbursementDraftService $drafts, private InvoiceStationDrafts $station) {}
+    public function __construct(
+        private ReimbursementBatchService $batches,
+        private ReimbursementDraftService $drafts,
+        private InvoiceStationDrafts $station,
+        private ReimbursementEvidenceSources $sources,
+        private ReimbursementVoucherPdfs $voucherPdfs,
+    ) {}
 
     public function visible(User $user): Builder
     {
@@ -79,6 +85,12 @@ class ReimbursementService
     public function authorizeVersion(User $user, ReimbursementVersion $version): void
     {
         abort_unless(! $user->isTimebookOperator() && $this->visible($user)->whereKey($version->id)->exists(), 403);
+    }
+
+    public function canViewVoucherPdfs(User $actor, ReimbursementVersion $version): bool
+    {
+        return ! $actor->isTimebookOperator() && ! $actor->isCashier() && $actor->roles()->where('name', 'admin')->exists()
+            && $this->assignedApprovals($actor)->whereKey($version->id)->exists();
     }
 
     public function participants(array $ids): array
@@ -166,7 +178,7 @@ class ReimbursementService
             $cc = $this->participants($data['cc']);
             $items = [];
             $allIds = [];
-            app(ReimbursementEvidenceSources::class)->validate($data['items'], true);
+            $this->sources->validate($data['items'], true);
             ksort($data['items'], SORT_NUMERIC);
             foreach ($data['items'] as $index => $item) {
                 $amount = $item['amount'] ?? null;
@@ -237,6 +249,7 @@ class ReimbursementService
             $this->notifyApprovers($version);
             $this->notifyCc($version, 'submitted');
             $this->audit($actor, 'submitted', $version->id, ['number' => $version->number]);
+            $this->voucherPdfs->enqueue($version);
 
             return $version;
         }, 3);
@@ -400,26 +413,15 @@ class ReimbursementService
         $data['url'] = route('reimbursements.show', $version, false);
         $data['zip_url'] = route('reimbursements.zip', $version, false);
         $data['versions'] = $this->visible($actor)->where('reimbursement_id', $version->reimbursement_id)->orderByDesc('number')->get(['id', 'number'])->map(fn ($v) => ['number' => $v->number, 'url' => route('reimbursements.show', $v, false)])->all();
-        $sourceIds = collect($data['items'])->pluck('evidence_source.upload_id')->filter()->unique();
-        $uploads = $withEvidenceTypes && $sourceIds->isNotEmpty()
-            ? ReimbursementUpload::where('reimbursement_id', $version->reimbursement_id)->whereKey($sourceIds->all())->get(['id', 'evidence_result'])->keyBy('id')
-            : collect();
-        $data['items'] = array_map(function ($item) use ($version, $uploads) {
-            $source = $item['evidence_source'] ?? null;
-            if ($source && ($upload = $uploads->get($source['upload_id']))) {
-                $candidate = collect($upload->evidence_result['items'] ?? [])->firstWhere('id', $source['candidate_id']);
-                if (isset($candidate['type'], $candidate['description'])) {
-                    $item['recognized_expense'] = ['type' => $candidate['type'], 'description' => str($candidate['description'])->before("\n")->toString()];
-                }
-            }
-
+        $items = $withEvidenceTypes ? $this->sources->withRecognizedExpenses($version) : $data['items'];
+        $data['items'] = array_map(function (array $item) use ($version): array {
             $item['attachments'] = array_map(fn ($file) => [...$file,
                 'preview_url' => route('reimbursements.file', [$version, $file['id']], false).'?inline=1',
                 'download_url' => route('reimbursements.file', [$version, $file['id']], false),
             ], $item['attachments']);
 
             return $item;
-        }, $data['items']);
+        }, $items);
 
         return $data;
     }

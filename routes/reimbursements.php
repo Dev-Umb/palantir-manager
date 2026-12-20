@@ -54,5 +54,7 @@ Route::middleware(['auth', 'reimbursement-access'])->prefix('reimbursements')->n
     Route::post('/versions/{version}/withdraw', [ReimbursementController::class, 'withdraw'])->middleware('throttle:30,1')->name('withdraw');
     Route::post('/versions/{version}/decision', [ReimbursementController::class, 'decide'])->name('decide');
     Route::get('/versions/{version}/invoices.zip', [ReimbursementController::class, 'zip'])->name('zip');
+    Route::get('/versions/{version}/voucher-pdfs', [ReimbursementController::class, 'voucherPdfs'])->name('voucher-pdfs.index');
+    Route::get('/versions/{version}/voucher-pdfs/{pdf}', [ReimbursementController::class, 'voucherPdf'])->whereUuid('pdf')->name('voucher-pdfs.file');
     Route::get('/versions/{version}/files/{upload}', [ReimbursementController::class, 'file'])->name('file');
 });
