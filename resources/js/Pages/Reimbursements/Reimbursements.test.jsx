@@ -324,12 +324,14 @@ it('distinguishes unfilled manual amounts from zero while keeping the category P
     expect(button('下载 发票.pdf')).toBeVisible();
 });
 
-it.each(['owner', 'approver'])('places one verified PDF in the correct category and retains fields, amounts and individual file actions for the %s', async (view) => {
+it.each(['owner', 'approver', 'cc recipient', 'unassigned admin'])('places one verified PDF in the correct category and retains fields, amounts and individual file actions for the %s', async (view) => {
     vi.stubGlobal('fetch', vi.fn(async () => response({})));
     URL.createObjectURL = vi.fn(() => 'blob:merged');
     URL.revokeObjectURL = vi.fn();
     const approval = view === 'approver';
-    const { container } = render(<Show approval_ui={approval} record={{ ...grouped, can_withdraw: !approval }} />);
+    const owner = view === 'owner';
+    const { container } = render(<Show approval_ui={approval || view === 'unassigned admin'}
+        record={{ ...grouped, can_decide: approval, can_withdraw: owner }} />);
     expect(container.querySelectorAll('details')).toHaveLength(3);
     const totals = screen.getByLabelText('费用分类汇总');
     expect(totals).toHaveTextContent('3 类费用 · 4 笔明细');
@@ -367,10 +369,16 @@ it.each(['owner', 'approver'])('places one verified PDF in the correct category 
     fireEvent.click(button('关闭'));
     fireEvent.click(button('加油费 · 收起明细'));
     expect(screen.queryByText('1. 燃油费')).toBeNull();
+    expect(button('下载加油费合并 PDF')).toBeVisible();
+    expect(button('一键下载全部发票（ZIP）')).toBeVisible();
+    if (owner) {
+        expect(button('撤回申请')).toBeVisible();
+    } else {
+        expect(screen.queryByRole('button', { name: '撤回申请' })).toBeNull();
+    }
     if (approval) {
         expect(button('打回给申请人')).toBeVisible();
     } else {
-        expect(button('撤回申请')).toBeVisible();
         expect(screen.queryByRole('button', { name: '同意' })).toBeNull();
         expect(screen.queryByLabelText('审批意见')).toBeNull();
         expect(screen.queryByRole('button', { name: '打回给申请人' })).toBeNull();

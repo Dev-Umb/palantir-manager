@@ -28,3 +28,7 @@
 - [x] 5.3 Implement a dry-run and repeatable rejected-only backfill and handle future rejection of legacy versions.
 - [x] 5.4 Enable owner preview and download on Web and WeChat, retaining editing, review and submission.
 - [x] 5.5 Test both clients, protected files, stale requests, rejected history, real mixed originals and quality checks.
+
+## 6. Web read-only access
+- [x] 6.1 Reuse the Web category summary for actual CC recipients and reimbursement administrators with existing access to originals.
+- [x] 6.2 Check detail, status, preview, download, original and decision boundaries, including revoked and cross-version grants, restricted users and unchanged mini program detail responses.
