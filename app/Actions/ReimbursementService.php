@@ -87,17 +87,21 @@ class ReimbursementService
         abort_unless(! $user->isTimebookOperator() && $this->visible($user)->whereKey($version->id)->exists(), 403);
     }
 
-    public function canViewVoucherPdfs(User $actor, ReimbursementVersion $version): bool
+    public function canViewVoucherPdfs(User $actor, ReimbursementVersion $version, bool $includeWebReaders = true): bool
     {
-        if ($actor->isTimebookOperator() || $actor->isCashier()) {
+        if ($actor->isTimebookOperator() || $actor->isCashier() || ! $this->visible($actor)->whereKey($version->id)->exists()) {
             return false;
         }
-        if ($actor->id === $version->user_id) {
-            return $this->visible($actor)->whereKey($version->id)->exists();
+
+        $isAdmin = $actor->roles->contains('name', 'admin');
+        if ($actor->id === $version->user_id || ($includeWebReaders && $isAdmin && $actor->canDo('reimbursements.manage'))) {
+            return true;
         }
 
-        return $actor->roles()->where('name', 'admin')->exists()
-            && $this->assignedApprovals($actor)->whereKey($version->id)->exists();
+        $grants = DB::table('reimbursement_access')->where('version_id', $version->id)
+            ->where('user_id', $actor->id)->pluck('kind');
+
+        return ($isAdmin && $grants->contains('approver')) || ($includeWebReaders && $grants->contains('cc'));
     }
 
     public function participants(array $ids): array

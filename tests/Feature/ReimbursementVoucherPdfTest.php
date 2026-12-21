@@ -142,7 +142,9 @@ class ReimbursementVoucherPdfTest extends TestCase
         $unassigned = User::factory()->create();
         $unassigned->roles()->attach($this->admin);
         $this->actingAs($unassigned)->get($url)->assertOk()->assertInertia(fn ($page) => $page
-            ->where('approval_ui', true)->missing('record.voucher_pdfs')->where('record.zip_url', $record['zip_url']));
+            ->where('approval_ui', true)->where('record.can_decide', false)
+            ->where('record.voucher_pdfs.0.status', 'pending')->missing('record.voucher_pdfs.0.download_url')
+            ->where('record.zip_url', $record['zip_url']));
 
         $this->actingAs($this->approver)->get($url)->assertOk()->assertInertia(fn ($page) => $page
             ->where('approval_ui', true)->where('record.can_decide', true)
@@ -170,8 +172,9 @@ class ReimbursementVoucherPdfTest extends TestCase
         $this->get($mini['voucher_pdfs'][0]['download_url'])->assertForbidden();
     }
 
-    public function test_only_the_owner_and_assigned_admin_can_open_the_same_pdf_even_when_others_can_view_originals(): void
+    public function test_owner_assigned_admin_and_authorized_web_readers_can_open_the_same_pdf_without_changing_decision_rights(): void
     {
+        $this->withoutVite();
         $cc = User::factory()->create();
         $cc->roles()->attach($this->owner->roles()->firstOrFail());
         $input = $this->input([['description' => '住宿费', 'attachments' => [$this->upload()->id]]]);
@@ -193,17 +196,26 @@ class ReimbursementVoucherPdfTest extends TestCase
         $this->get($url.'?inline=1')->assertOk()->assertStreamedContent('%PDF-merged');
         $this->get($original)->assertOk()->assertStreamedContent('%PDF-test');
         $this->postJson($record['url'].'/decision', ['node_index' => 0, 'decision' => 'approve'])->assertForbidden();
-        $this->actingAs($cc)->getJson($record['url'].'?vouchers=1&approval=1')->assertOk()
-            ->assertJsonMissingPath('record.voucher_pdfs')->assertJsonMissingPath('record.voucher_pdfs_url');
-        $this->getJson($status)->assertForbidden();
-        $this->get($url)->assertForbidden();
-        $this->get($original)->assertOk()->assertStreamedContent('%PDF-test');
+        $manager = User::factory()->create();
+        $manager->roles()->attach($this->admin);
+        foreach ([$cc, $manager] as $reader) {
+            $this->actingAs($reader)->get($record['url'])->assertOk()->assertInertia(fn ($page) => $page
+                ->where('approval_ui', $reader->is($manager))->where('record.can_decide', false)
+                ->where('record.can_withdraw', false)->where('record.can_resubmit', false)
+                ->where('record.voucher_pdfs_url', $status)->where('record.voucher_pdfs.0.page_count', 2)
+                ->where('record.voucher_pdfs.0.preview_url', $url.'?inline=1')->where('record.voucher_pdfs.0.download_url', $url)
+                ->where('record.items.0.attachments.0.download_url', $original)->where('record.zip_url', $record['zip_url']));
+            $this->getJson($record['url'].'?vouchers=1&approval=1')->assertOk()
+                ->assertJsonMissingPath('record.voucher_pdfs')->assertJsonMissingPath('record.voucher_pdfs_url');
+            $this->getJson($status)->assertOk()->assertJsonPath('voucher_pdfs.0.download_url', $url)
+                ->assertJsonMissingPath('voucher_pdfs.0.object_key');
+            $this->get($url.'?inline=1')->assertOk()->assertStreamedContent('%PDF-merged');
+            $this->get($url)->assertOk()->assertStreamedContent('%PDF-merged');
+            $this->get($original)->assertOk()->assertStreamedContent('%PDF-test');
+            $this->postJson($record['url'].'/decision', ['node_index' => 0, 'decision' => 'approve'])->assertForbidden();
+            $this->postJson($record['url'].'/withdraw')->assertForbidden();
+        }
 
-        $other = User::factory()->create();
-        $other->roles()->attach($this->admin);
-        $this->actingAs($other)->getJson($record['url'].'?approval=1')->assertOk()->assertJsonMissingPath('record.voucher_pdfs');
-        $this->getJson($status)->assertForbidden();
-        $this->getJson($url)->assertForbidden();
         $this->actingAs($this->approver)->getJson('/reimbursements/approvals')->assertOk()
             ->assertJsonMissingPath('records.data.0.voucher_pdfs');
         $this->getJson($record['url'])->assertOk()->assertJsonMissingPath('record.voucher_pdfs');
@@ -227,6 +239,81 @@ class ReimbursementVoucherPdfTest extends TestCase
         $this->actingAs($this->approver->fresh())->getJson($status)->assertForbidden();
         $this->getJson($url)->assertForbidden();
         $this->get($original)->assertOk();
+    }
+
+    public function test_web_cc_access_follows_the_grant_for_each_version_and_stops_on_revocation(): void
+    {
+        $this->withoutVite();
+        $finance = User::factory()->create();
+        $finance->roles()->attach(Role::firstOrCreate(['name' => 'finance'], ['label' => '财务']));
+        $onRejection = User::factory()->create();
+        $workflow = ReimbursementWorkflow::findOrFail(1);
+        $workflow->update(['definition' => [...$workflow->definition, 'cc' => [$onRejection->id], 'triggers' => ['rejected']]]);
+        $input = $this->input([['description' => '住宿', 'attachments' => [$this->upload()->id]]]);
+        $first = $this->submit($input);
+        $status = $first['url'].'/voucher-pdfs';
+        $pdf = ReimbursementVoucherPdf::sole();
+        $url = $status.'/'.$pdf->id;
+        $this->actingAs($finance)->get($first['url'], ['X-Inertia' => 'true', 'X-Inertia-Version' => Inertia::getVersion()])
+            ->assertOk()->assertJsonPath('props.record.voucher_pdfs_url', $status)
+            ->assertJsonPath('props.record.voucher_pdfs.0.status', 'pending')->assertJsonPath('props.record.can_decide', false);
+        $this->actingAs($onRejection)->getJson($status)->assertForbidden();
+        $this->get($url.'?inline=1')->assertForbidden();
+
+        $this->actingAs($this->approver)->postJson($first['url'].'/decision',
+            ['node_index' => 0, 'decision' => 'reject', 'note' => '补充凭证'])->assertOk();
+        $second = $this->submit([...$input, 'submission_key' => (string) Str::uuid(),
+            'reimbursement_id' => $first['reimbursement_id'], 'expected_version' => 1]);
+        $secondStatus = $second['url'].'/voucher-pdfs';
+        $file = app(BusinessFileStorage::class)->storeBytes('test/history.pdf', '%PDF-history', '住宿费.pdf', 'application/pdf');
+        $pdf->forceFill(['stored_attachment_id' => $file->id, 'status' => 'ready', 'page_count' => 1])->save();
+
+        $this->actingAs($finance)->getJson($secondStatus)->assertOk();
+        $this->get($secondStatus.'/'.$pdf->id)->assertNotFound();
+        $this->actingAs($onRejection)->get($first['url'])->assertOk()->assertInertia(fn ($page) => $page
+            ->where('record.status', 'rejected')->where('record.voucher_pdfs.0.download_url', $url));
+        $this->get($url)->assertOk()->assertStreamedContent('%PDF-history');
+        $this->getJson($secondStatus)->assertForbidden();
+        $this->get($secondStatus.'/'.$pdf->id)->assertForbidden();
+
+        DB::table('reimbursement_access')->where('user_id', $onRejection->id)->where('version_id', $first['id'])->where('kind', 'cc')->delete();
+        $this->getJson($status)->assertForbidden();
+        $this->get($url.'?inline=1')->assertForbidden();
+        $this->get($url)->assertForbidden();
+        $this->actingAs($finance)->get($url)->assertOk()->assertStreamedContent('%PDF-history');
+        $finance->roles()->attach(Role::firstOrCreate(['name' => 'timebook_operator'], ['label' => '计工']));
+        $this->actingAs($finance->fresh())->getJson($status)->assertForbidden();
+        $this->get($url)->assertForbidden();
+    }
+
+    public function test_only_eligible_readers_can_access_vouchers_even_when_originals_or_a_cc_grant_exist(): void
+    {
+        $this->withoutVite();
+        $viewer = User::factory()->create();
+        $viewer->roles()->attach($this->role('reporting', 'manage'));
+        $cashier = User::factory()->create();
+        $cashier->roles()->attach($this->role('cashier', 'manage'));
+        $record = $this->submit($this->input([['description' => '加油', 'attachments' => [$this->upload()->id]]]));
+        $status = $record['url'].'/voucher-pdfs';
+        $url = $status.'/'.ReimbursementVoucherPdf::sole()->id;
+        $this->actingAs($this->approver)->postJson($record['url'].'/decision', ['node_index' => 0, 'decision' => 'approve'])->assertOk();
+        $this->assertDatabaseHas('reimbursement_access', ['user_id' => $cashier->id, 'version_id' => $record['id'], 'kind' => 'cc']);
+        foreach ([$viewer, $cashier] as $reader) {
+            $this->actingAs($reader)->get($record['url'])->assertOk()->assertInertia(fn ($page) => $page
+                ->missing('record.voucher_pdfs')->missing('record.voucher_pdfs_url')->where('record.zip_url', $record['zip_url']));
+            $this->get($record['items'][0]['attachments'][0]['download_url'])->assertOk();
+            $this->getJson($status)->assertForbidden();
+            $this->get($url)->assertForbidden();
+        }
+
+        $manager = User::factory()->create();
+        $manager->roles()->attach($this->admin);
+        $this->actingAs($manager)->getJson($status)->assertOk();
+        $this->admin->permissions()->detach();
+        $this->actingAs($manager->fresh())->get($record['url'])->assertForbidden();
+        $this->getJson($status)->assertForbidden();
+        $this->get($url)->assertForbidden();
+        $this->actingAs($this->approver->fresh())->getJson($status)->assertOk();
     }
 
     public function test_owner_access_stops_if_the_version_is_no_longer_visible_or_the_role_is_restricted(): void

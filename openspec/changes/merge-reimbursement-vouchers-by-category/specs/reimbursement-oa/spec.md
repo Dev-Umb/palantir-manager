@@ -42,8 +42,17 @@ Reimbursement owners and assigned administrator approvers SHALL be able to previ
 - **WHEN** a file completes while the page is visible
 - **THEN** status updates without clearing the approval note or toggling expanded groups, and hiding the page or changing accounts prevents stale updates or file actions
 
+#### Scenario: Web read-only recipients and administrators
+- **WHEN** someone with access to a submitted version's originals opens the Web detail as an actual CC recipient of that version or as an admin with reimbursement management permission
+- **THEN** the existing category summary, status updates, inline previews and downloads serve the same version PDFs, retain individual originals and ZIP, and confer no approval, withdrawal or draft access
+- **AND** ordinary JSON and mini program detail responses keep their previous audience
+
+#### Scenario: Version-specific CC access
+- **WHEN** a CC trigger has not fired, a grant is revoked, or a recipient was copied on a different version only
+- **THEN** the CC relationship does not authorize metadata, previews or downloads and other independently valid permissions remain unchanged
+
 #### Scenario: Access denied or mismatched
-- **WHEN** a user is neither the authorized version owner nor an assigned administrator approver, has a restricted cashier or timebook role, or requests an output under a different version
+- **WHEN** a user lacks access to that version or has none of the eligible roles or grants, has a restricted cashier or timebook role, or requests an output under a different version
 - **THEN** protected metadata and file content are unavailable and no private object keys are exposed
 
 #### Scenario: Personal reimbursement details
@@ -51,7 +60,7 @@ Reimbursement owners and assigned administrator approvers SHALL be able to previ
 - **THEN** the same category PDFs, previews, downloads, generation states, original files and ZIP are available without a second merge, while withdrawal, draft editing and resubmission remain available when allowed and viewing grants no decision power
 
 #### Scenario: View boundaries
-- **WHEN** an applicant requests another person's files, opens another submitted version or loses access while waiting for a PDF
+- **WHEN** an applicant requests another person's files without authorization, opens another submitted version or loses access while waiting for a PDF
 - **THEN** no foreign or stale voucher data can be used and ordinary list and non-opt-in JSON responses remain unchanged
 
 #### Scenario: Legacy views
@@ -90,4 +99,4 @@ The system SHALL backfill missing category PDFs for previously rejected reimburs
 
 #### Scenario: Older pending version is rejected later
 - **WHEN** an older unprocessed version is subsequently rejected
-- **THEN** missing category PDFs become available under the same owner and assigned approver access rules
+- **THEN** missing category PDFs become available under the same version-specific access rules as other submitted PDFs
