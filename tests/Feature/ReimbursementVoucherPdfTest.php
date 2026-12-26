@@ -568,17 +568,101 @@ PYTHON, base_path('scripts')]);
         $this->assertSame($disk->get('two.pdf'), $disk->get('mixed/0.pdf'));
     }
 
+    public function test_reconstructed_ticket_indexes_require_identical_text_and_rendering_and_clean_output(): void
+    {
+        $this->prepareDocuments();
+        $disk = Storage::disk('local');
+        $disk->makeDirectory('tickets');
+        foreach (['1 0 0', '0 1 0', '0 0 1'] as $id => $color) {
+            $disk->put("tickets/$id.pdf", $this->voucherWithForm($color));
+        }
+        $proof = Process::path($disk->path('tickets'))->run(['python3', '-B', '-c', <<<'PYTHON'
+from pathlib import Path
+from unittest.mock import patch
+from subprocess import run
+import sys
+sys.path.insert(0, sys.argv[1])
+import merge_reimbursement_vouchers as merger
+
+paths = [Path(f'{i}.pdf') for i in range(3)]
+originals = [p.read_bytes() for p in paths]
+diagnostics = (b'Syntax Error: Invalid XRef entry 4\n'
+               b'Internal Error: xref num 4 not found but needed, try to reconstruct\n'
+               b'Syntax Error: Invalid XRef entry 4\nSyntax Error: Invalid XRef entry 30\n')
+
+# Inject only the source diagnostics. Use real Poppler for rebuilding, text and page comparisons.
+def ticket(args, **kwargs):
+    result = run(args, **kwargs)
+    if any(arg in paths for arg in args):
+        result.stderr += diagnostics
+        if fault == 'mixed':
+            result.stderr += b'Syntax Error: Missing page\n'
+        if fault == 'nonzero':
+            result.returncode = 1
+        if args[0] == 'pdfinfo' and fault == 'encrypted':
+            result.stdout = b'Pages: 1\nEncrypted: yes\nForm: AcroForm\n'
+        if args[0] == 'pdfinfo' and fault == 'multipage':
+            result.stdout = b'Pages: 2\nEncrypted: no\nForm: AcroForm\n'
+    if any(str(arg).startswith('part-') for arg in args):
+        if args[0] == 'pdfinfo' and fault == 'invalid copy':
+            result.stderr += diagnostics
+        if args[0] == fault:
+            result.stdout += b'changed'
+    return result
+
+for fault in ['mixed', 'nonzero', 'encrypted', 'multipage', 'invalid copy', 'pdftotext', 'pdftoppm', None]:
+    with patch.object(merger.subprocess, 'run', ticket):
+        try:
+            pages = merger.merge(paths)
+        except ValueError:
+            assert fault and not Path('merged.pdf').exists()
+        else:
+            assert not fault and pages == 3
+    if fault:
+        for copy in Path().glob('part-*.pdf'):
+            copy.unlink()
+    assert [p.read_bytes() for p in paths] == originals
+
+for i, path in enumerate(paths, 1):
+    render = ('pdftoppm', '-singlefile', '-scale-to', '200')
+    assert merger.poppler(*render, path) == merger.poppler(*render, '-f', str(i), '-l', str(i), 'merged.pdf')
+
+Path('merged.pdf').unlink()
+Path('part-0-0.pdf').unlink()
+paths[1].unlink()
+paths[2].unlink()
+paths = paths[:1]
+with patch.object(merger.subprocess, 'run', ticket):
+    assert merger.merge(paths) == 1
+assert Path('merged.pdf').read_bytes() == originals[0]
+Path('merged.pdf').unlink()
+Path('part-0-0.pdf').unlink()
+
+# Check page offsets and the neighbouring two-page PDF independently.
+paths[0].rename('1.pdf')
+paths = [Path('1.pdf')]
+Path('0.pdf').write_bytes(Path('../two.pdf').read_bytes())
+with patch.object(merger.subprocess, 'run', ticket):
+    assert merger.merge([Path('0.pdf'), *paths]) == 3
+assert merger.poppler(*render, '1.pdf') == merger.poppler(*render, '-f', '3', '-l', '3', 'merged.pdf')
+PYTHON, base_path('scripts')]);
+
+        $this->assertTrue($proof->successful(), $proof->errorOutput());
+    }
+
     private function voucherWithForm(string $color): string
     {
         $appearance = "$color rg 0 0 60 30 re f\n";
+        $label = "BT /Helv 6 Tf 2 2 Td (Ticket) Tj ET\n";
         $objects = [
             '<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>',
             '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
-            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 50] /Resources << >> /Annots [5 0 R] >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 50] /Resources << /Font << /Helv 7 0 R >> >> /Contents 8 0 R /Annots [5 0 R] >>',
             '<< /Fields [5 0 R] /DR << /Font << /Helv 7 0 R >> >> /DA (/Helv 12 Tf 0 g) >>',
             '<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [10 10 70 40] /F 0 /T (Receipt) /V (42) /AP << /N 6 0 R >> /P 3 0 R >>',
             '<< /Type /XObject /Subtype /Form /BBox [0 0 60 30] /Resources << >> /Length '.strlen($appearance)." >>\nstream\n".$appearance.'endstream',
             '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+            '<< /Length '.strlen($label)." >>\nstream\n".$label.'endstream',
         ];
         $pdf = "%PDF-1.4\n";
         $xref = "0000000000 65535 f \n";
@@ -587,7 +671,7 @@ PYTHON, base_path('scripts')]);
             $pdf .= ($index + 1)." 0 obj\n".$body."\nendobj\n";
         }
 
-        return $pdf."xref\n0 8\n".$xref."trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n".strlen($pdf)."\n%%EOF\n";
+        return $pdf."xref\n0 9\n".$xref."trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n".strlen($pdf)."\n%%EOF\n";
     }
 
     public function test_five_hundred_originals_are_merged_in_bounded_groups_without_losing_pages(): void

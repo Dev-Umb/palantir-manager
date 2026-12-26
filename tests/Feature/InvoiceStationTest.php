@@ -24,6 +24,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use League\Flysystem\UnableToDeleteFile;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 use ZipArchive;
 
@@ -484,6 +485,52 @@ class InvoiceStationTest extends TestCase
         $this->assertSame('submitted', $first->fresh()->reimbursement_status);
         $this->assertSame('available', $second->fresh()->reimbursement_status);
         $this->assertNull(ReimbursementUpload::findOrFail($second->upload_id)->draft_id);
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function withdrawalDraftStates(): array
+    {
+        return ['existing draft' => [false], 'deleted draft' => [true]];
+    }
+
+    #[DataProvider('withdrawalDraftStates')]
+    public function test_withdrawn_station_expense_can_be_edited_and_resubmitted_without_changing_its_source(bool $deleteDraft): void
+    {
+        $item = $this->ready();
+        $this->putJson(self::BASE.'/'.$item->id, ['revision' => 0, ...$this->line()])->assertOk();
+        $original = $this->postJson('/reimbursements', $this->submission($this->draft($item)))->assertCreated()->json('record');
+        $draftId = $this->postJson($original['url'].'/withdraw')->assertOk()->json('record.withdrawal_draft_id');
+        $withdrawal = ReimbursementDraft::findOrFail($draftId);
+        $payload = $withdrawal->payload;
+        $payload['items'][0]['amount'] = '30.06';
+        $payload['items'][0]['description'] = '客户拜访交通费';
+        if ($deleteDraft) {
+            $this->deleteJson('/reimbursements/drafts/'.$draftId, ['revision' => 1])->assertOk();
+            $this->getJson($original['url'])->assertOk()->assertJsonPath('record.can_resubmit', true)
+                ->assertJsonPath('record.withdrawal_draft_id', null);
+            $draftId = (string) Str::uuid();
+            $this->postJson('/reimbursements/drafts', ['id' => $draftId, 'revision' => 0, 'payload' => $payload])->assertCreated();
+            $this->assertSoftDeleted($withdrawal);
+        } else {
+            $this->putJson('/reimbursements/drafts/'.$draftId, ['revision' => 1, 'payload' => $payload])->assertOk();
+        }
+
+        $this->getJson('/reimbursements/drafts/'.$draftId)->assertOk()
+            ->assertJsonPath('draft.source_version_id', $original['id'])->assertJsonPath('draft.payload.items.0.amount', '30.06')
+            ->assertJsonPath('draft.payload.items.0.description', '客户拜访交通费');
+        $saved = ReimbursementDraft::findOrFail($draftId);
+        $next = $this->postJson('/reimbursements', [...$this->submission($saved), 'manual_submission' => true])
+            ->assertCreated()->assertJsonPath('record.reimbursement_id', $original['reimbursement_id'])
+            ->assertJsonPath('record.number', 2)->assertJsonPath('record.total_cents', 3006)
+            ->assertJsonPath('record.items.0.description', '客户拜访交通费')->assertJsonPath('record.items.0.kind', 'payment')
+            ->assertJsonPath('record.items.0.voucher_label', '微信支付')->assertJsonPath('record.items.0.payment_date', '2026-11-08')
+            ->assertJsonPath('record.items.0.evidence_source', $original['items'][0]['evidence_source'])
+            ->assertJsonPath('record.items.0.attachments.0.id', $item->upload_id)->json('record');
+        $this->assertSame($next['id'], $item->refresh()->reimbursement_version_id);
+        $this->assertSame(3351, $item->amount_cents);
+        $this->getJson($original['url'])->assertOk()->assertJsonPath('record.status', 'withdrawn')
+            ->assertJsonPath('record.total_cents', 3351)->assertJsonPath('record.items', $original['items']);
+        $this->get($original['url'].'/files/'.$item->upload_id)->assertOk()->assertStreamedContent(self::PDF);
     }
 
     public function test_rejected_then_withdrawn_versions_keep_download_and_zip_after_resubmission(): void
