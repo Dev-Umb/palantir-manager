@@ -6,20 +6,52 @@ import subprocess
 import sys
 
 
-def poppler(*args):
+def reconstructed_index(errors):
+    # Some tickets have a stale object index that Poppler successfully reconstructs.
+    return (b'Invalid XRef entry' in errors and b'try to reconstruct' in errors
+            and all(re.fullmatch(rb'Syntax Error: Invalid XRef entry \d+|'
+                                 rb'Internal Error: xref num \d+ not found but needed, try to reconstruct',
+                                 line) for line in errors.splitlines()))
+
+
+def run_poppler(*args, recover_xref=False):
     result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             env={**os.environ, 'LC_ALL': 'C'}, timeout=90)
-    if result.returncode or b'Syntax Error' in result.stderr:
+    if result.returncode:
         raise ValueError('Invalid PDF')
-    return result.stdout
+    if b'Syntax Error' in result.stderr or b'Internal Error' in result.stderr:
+        if not recover_xref or not reconstructed_index(result.stderr):
+            raise ValueError('Invalid PDF')
+    return result
 
 
-def pdf_details(path):
-    info = poppler('pdfinfo', path)
+def poppler(*args):
+    return run_poppler(*args).stdout
+
+
+def pdf_details(info):
     pages = re.search(rb'^Pages:\s+(\d+)', info, re.M)
     if not pages or int(pages[1]) < 1 or re.search(rb'^Encrypted:\s+yes\b', info, re.M):
         raise ValueError('Unreadable or encrypted PDF')
     return int(pages[1]), bool(re.search(rb'^Form:\s+AcroForm\b', info, re.M))
+
+
+def verify_reconstructed_merge(paths, merged, counts, reconstructed):
+    # pdfunite reports errors for the entire group. Check neighbouring pages too.
+    page = 0
+    for path in paths:
+        recover = path in reconstructed
+        for source_page in range(1, counts.get(path, 1) + 1):
+            page += 1
+            source = ('-f', str(source_page), '-l', str(source_page), path)
+            target = ('-f', str(page), '-l', str(page), merged)
+            text = run_poppler('pdftotext', *source, '-', recover_xref=recover).stdout
+            if (recover and not text.strip()) or text != poppler('pdftotext', *target, '-'):
+                raise ValueError('Index rebuild changed page text')
+            render = ('pdftoppm', '-singlefile', '-scale-to', '1100')
+            pixels = run_poppler(*render, *source, recover_xref=recover).stdout
+            if not pixels or pixels != poppler(*render, *target):
+                raise ValueError('Index rebuild changed page appearance')
 
 
 def image_page(path, page_size=None):
@@ -84,12 +116,20 @@ def merge(originals):
         raise ValueError('Expected an isolated workspace')
     paths = []
     forms = {}
+    reconstructed = set()
+    counts = {}
     pages = 0
     for path in originals:
         if path.suffix == '.pdf':
-            count, form = pdf_details(path)
+            result = run_poppler('pdfinfo', path, recover_xref=True)
+            count, form = pdf_details(result.stdout)
             pages += count
-            if form:
+            counts[path] = count
+            if reconstructed_index(result.stderr):
+                if count != 1 or not form:
+                    raise ValueError('Unverified source index')
+                reconstructed.add(path)
+            elif form:
                 forms[path] = count
         else:
             path = image_page(path)
@@ -97,24 +137,36 @@ def merge(originals):
         paths.append(path)
 
     try:
-        return combine(paths, pages)
+        merged = combine(paths, pages, reconstructed)
     except ValueError:
         if len(paths) == 1 or not forms:
             raise
+        # Valid forms can have conflicting field or font references after pdfunite.
+        for part in Path('.').glob('part-*.pdf'):
+            part.unlink()
+        retry = []
+        for path in paths:
+            if path in forms:
+                retry.extend(form_pages(path, forms[path]))
+            else:
+                retry.append(path)
+        paths = retry
+        merged = combine(paths, pages, reconstructed)
 
-    # Valid forms can have conflicting field or font references after pdfunite.
-    for part in Path('.').glob('part-*.pdf'):
-        part.unlink()
-    retry = []
-    for path in paths:
-        if path in forms:
-            retry.extend(form_pages(path, forms[path]))
-        else:
-            retry.append(path)
-    return combine(retry, pages)
+    if reconstructed:
+        verify_reconstructed_merge(paths, merged, counts, reconstructed)
+        if len(originals) == 1:
+            merged = originals[0]
+    os.link(merged, 'merged.pdf')
+    return pages
 
 
-def combine(paths, pages):
+def combine(paths, pages, reconstructed):
+    if len(paths) == 1 and reconstructed:
+        output = Path('part-0-0.pdf')
+        run_poppler('pdfunite', paths[0], output, recover_xref=True)
+        paths = [output]
+
     # Keep Poppler's open file count bounded for large batches.
     level = 0
     while len(paths) > 1:
@@ -125,7 +177,10 @@ def combine(paths, pages):
                 parts.append(group[0])
                 continue
             output = Path(f'part-{level}-{start}.pdf')
-            poppler('pdfunite', *group, output)
+            if reconstructed.intersection(group):
+                run_poppler('pdfunite', *group, output, recover_xref=True)
+            else:
+                poppler('pdfunite', *group, output)
             parts.append(output)
             for path in group:
                 if path.name.startswith('part-'):
@@ -133,10 +188,9 @@ def combine(paths, pages):
         level += 1
         paths = parts
 
-    if pdf_details(paths[0])[0] != pages:
+    if pdf_details(poppler('pdfinfo', paths[0]))[0] != pages:
         raise ValueError('Incomplete output')
-    os.link(paths[0], 'merged.pdf')
-    return pages
+    return paths[0]
 
 
 if __name__ == '__main__':
