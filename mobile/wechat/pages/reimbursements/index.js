@@ -9,6 +9,13 @@ function manualReviewCount(draft){
 }
 Page({data:{approval:false,completed:false,total:0,scope:'mine',status:'',type:'',rows:[],page:1,last:1,loading:false,deleting:'',error:'',canSubmit:false,batchEnabled:false,batches:[],batchPage:1,batchLast:1,statusLabels:['全部状态','审批中','审批通过','已驳回','已撤回'],types:['全部类型','差旅交通','客户招待','办公采购','其他'],statusIndex:0,typeIndex:0},
  onLoad(q={}){this.setData({approval:q.approval==='1'});if(q.status==='pending')this.setData({status:'pending',statusIndex:1});if(!this.data.approval && q.scope==='drafts')this.setData({scope:'drafts'});u.attach(this,{rows:[],total:0,canSubmit:false,stationEnabled:false,stationCount:0,stationAmount:""});},onUnload(){clearTimeout(this.batchTimer);this.visible=false;u.unload.call(this);},onHide(){this.visible=false;clearTimeout(this.batchTimer);},onShow(){this.visible=true;if(u.requireLogin(this.data.approval?'approval':this.data.scope==='drafts'?'drafts':'result'))this.refresh();},
+ back(){
+  if(getCurrentPages().length>1){
+   wx.navigateBack({delta:1});
+   return;
+  }
+  wx.switchTab({url:'/pages/index/index',fail:()=>wx.showToast({title:'无法打开工作台，请重试',icon:'none'})});
+ },
  refresh(){
   clearTimeout(this.batchTimer);
   if(this.data.approval)this.setData({rows:[],total:0,last:1});
