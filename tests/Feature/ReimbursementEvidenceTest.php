@@ -102,6 +102,69 @@ class ReimbursementEvidenceTest extends TestCase
         }
     }
 
+    public function test_unavailable_local_ocr_uses_visual_summary_and_keeps_an_independent_toll_invoice(): void
+    {
+        $disk = Storage::fake('local');
+        $bytes = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKAAAAABJRU5ErkJggg==');
+        $disk->put('image.png', $bytes);
+        $this->mock(InvoiceMemoryWorkspace::class)->shouldReceive('run')->once()->andReturnUsing(fn ($callback) => $callback($disk->path('')));
+        Process::fake(['*read_toll_summary.py*' => Process::result(exitCode: 127)]);
+        ReimbursementEvidenceAgent::fake([json_encode(['items' => [
+            $this->candidate(['kind' => 'toll_summary', 'number' => '1234567890123456', 'amount' => '171.00', 'total' => '171']),
+            $this->candidate(['type' => '高速费', 'description' => '车辆通行费', 'amount' => '12.50', 'region' => '下半页']),
+        ], 'page_issues' => []])])->preventStrayPrompts();
+        $attachment = new StoredAttachment(['disk' => 'local', 'object_key' => 'image.png', 'mime_type' => 'image/png', 'size' => strlen($bytes), 'sha256' => hash('sha256', $bytes)]);
+
+        $result = app(ReimbursementEvidenceRecognition::class)->recognize($attachment, batch: true);
+
+        $this->assertSame('vision', $result['tier']);
+        $this->assertSame('completed', $result['status']);
+        $this->assertSame(['171.00', '12.50'], array_column($result['items'], 'amount'));
+        $this->assertSame(['receipt', 'invoice'], array_column($result['items'], 'kind'));
+        $this->assertSame([null, '电子发票'], array_column($result['items'], 'voucher_label'));
+        $this->assertSame([null, '2026-11-07'], array_column($result['items'], 'invoice_date'));
+        $this->assertSame('高速过路费', $result['items'][0]['category']);
+        $this->assertStringContainsString('通行费汇总单 2026-11-07', $result['items'][0]['description']);
+        ReimbursementEvidenceAgent::assertPrompted(fn ($prompt) => str_contains($prompt->agent->instructions(), '收费公路通行费电子票据汇总单')
+            && str_contains($prompt->agent->instructions(), 'kind=toll_summary'));
+    }
+
+    public function test_toll_summary_requires_matching_valid_totals_and_never_uses_a_split_ticket_number(): void
+    {
+        $reader = app(ReimbursementEvidenceRecognition::class);
+        $summary = $this->candidate(['kind' => 'toll_summary', 'number' => '12345678901234567890', 'date' => '2026-02-30',
+            'amount' => '284.49', 'total' => '284.49']);
+        foreach ([
+            ['amount' => '103.44'], ['total' => '6.11'], ['total' => null], ['amount' => null],
+            ['amount' => '0', 'total' => '0'], ['amount' => '284.499', 'total' => '284.499'],
+            ['uncertain' => true], ['currency' => 'USD'], ['status' => 'refunded'], ['status' => 'failed'],
+        ] as $override) {
+            $result = $reader->normalize(['items' => [[...$summary, ...$override]], 'page_issues' => []], [1]);
+            $this->assertNull($result['items'][0]['amount']);
+            $this->assertNull($result['items'][0]['original_amount']);
+            $this->assertNotEmpty($result['issues']);
+        }
+        $result = $reader->normalize(['items' => [$summary], 'page_issues' => []], [1]);
+        $this->assertSame('284.49', $result['items'][0]['amount']);
+        $this->assertNull($result['items'][0]['number']);
+        $this->assertSame('通行费汇总单', $result['items'][0]['description']);
+        $this->assertSame([], $result['issues']);
+    }
+
+    public function test_split_toll_rows_cannot_be_counted_again_with_their_summary(): void
+    {
+        $split = $this->candidate(['type' => '高速费', 'description' => '通行费', 'amount' => '103.44']);
+        $summary = $this->candidate(['kind' => 'toll_summary', 'number' => '1234567890123456', 'region' => '整页',
+            'amount' => '284.49', 'total' => '284.49']);
+        $result = app(ReimbursementEvidenceRecognition::class)->normalize(['items' => [
+            $split, $summary, [...$split, 'page' => 2, 'number' => '87654321'],
+        ], 'page_issues' => []], [1, 2]);
+
+        $this->assertSame([null, '284.49', '103.44'], array_column($result['items'], 'amount'));
+        $this->assertSame([1], array_column($result['issues'], 'page'));
+        $this->assertStringContainsString('同页汇总单', $result['issues'][0]['message']);
+    }
+
     public function test_lodging_fast_path_defers_competing_evidence_and_mixed_charges(): void
     {
         $source = "电子发票 发票号码：12345678\n开票日期：2026年10月29日\n名称：甲公司       名称：乙酒店\n*生产生活服务*住宿费  间  1  111.88  111.88  1%  1.12\n价税合计（小写）￥113.00";
@@ -562,7 +625,8 @@ class ReimbursementEvidenceTest extends TestCase
     public function test_private_samples_with_local_tools_when_explicitly_supplied(): void
     {
         $files = getenv('EVIDENCE_SAMPLE_FILES');
-        if (! $files) {
+        $tollSamples = getenv('EVIDENCE_TOLL_SAMPLES');
+        if (! $files && ! $tollSamples) {
             $this->markTestSkipped('Private local sample verification is opt-in.');
         }
         $workspace = new class extends InvoiceMemoryWorkspace
@@ -581,10 +645,42 @@ class ReimbursementEvidenceTest extends TestCase
             }
         };
         $this->app->instance(InvoiceMemoryWorkspace::class, $workspace);
-        foreach (json_decode($files, true, flags: JSON_THROW_ON_ERROR) as $file) {
+        $sampleAttachment = static function (string $file, string $mime): StoredAttachment {
             config(['filesystems.disks.sample' => ['driver' => 'local', 'root' => dirname($file), 'throw' => true]]);
             Storage::forgetDisk('sample');
-            $attachment = new StoredAttachment(['disk' => 'sample', 'object_key' => basename($file), 'size' => filesize($file), 'sha256' => hash_file('sha256', $file), 'mime_type' => 'application/pdf']);
+
+            return new StoredAttachment(['disk' => 'sample', 'object_key' => basename($file), 'size' => filesize($file), 'sha256' => hash_file('sha256', $file), 'mime_type' => $mime]);
+        };
+        if ($tollSamples) {
+            Http::preventStrayRequests();
+            ReimbursementEvidenceAgent::fake()->preventStrayPrompts();
+            $samples = json_decode($tollSamples, true, flags: JSON_THROW_ON_ERROR);
+            $this->assertIsArray($samples);
+            $this->assertNotEmpty($samples);
+            foreach ($samples as $file => [$amount, $number, $passageDate]) {
+                $this->assertFileIsReadable($file);
+                $mime = mime_content_type($file);
+                $this->assertContains($mime, ['image/jpeg', 'image/png']);
+                $result = app(ReimbursementEvidenceRecognition::class)->recognize($sampleAttachment($file, $mime), batch: true);
+                $this->assertSame('local', $result['tier']);
+                $this->assertSame('completed', $result['status']);
+                $this->assertCount(1, $result['items']);
+                $item = $result['items'][0];
+                $this->assertSame('高速费', $item['type']);
+                $this->assertSame('高速过路费', $item['category']);
+                $this->assertSame('receipt', $item['kind']);
+                $this->assertSame($amount, $item['amount']);
+                $this->assertSame($number, $item['number']);
+                $this->assertStringContainsString($passageDate, $item['description']);
+                $this->assertNull($item['invoice_date']);
+                $this->assertNull($item['payment_date']);
+            }
+            ReimbursementEvidenceAgent::assertNeverPrompted();
+
+            return;
+        }
+        foreach (json_decode($files, true, flags: JSON_THROW_ON_ERROR) as $file) {
+            $attachment = $sampleAttachment($file, 'application/pdf');
             $result = [];
             do {
                 $result = app(ReimbursementEvidenceRecognition::class)->recognize($attachment, $result);

@@ -1,0 +1,2 @@
+- [x] Extend the shared recognizer for single-trip summaries and validate the extracted totals.
+- [x] Check the private examples, review cases and independent evidence through the existing test pipeline.
