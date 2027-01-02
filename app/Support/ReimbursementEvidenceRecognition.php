@@ -30,6 +30,9 @@ class ReimbursementEvidenceRecognition
                 || ! checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1])) {
                 $response['items'][$index]['date'] = null;
             }
+            if (($item['kind'] ?? null) === 'toll_summary') {
+                $response['items'][$index] = $this->tollSummaryFields($response['items'][$index]);
+            }
         }
         $data = Validator::make($response, [
             'skipped_pages' => ['sometimes', 'array', 'max:50'],
@@ -41,7 +44,7 @@ class ReimbursementEvidenceRecognition
             'items.*.voucher_label' => ['sometimes', 'nullable', Rule::in(config('reimbursements.voucher_labels'))],
             'items.*.type' => ['sometimes', Rule::in(config('reimbursements.types'))],
             'items.*.lodging_nights' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:3650'],
-            'items.*.kind' => ['required', Rule::in(['invoice', 'receipt', 'payment'])],
+            'items.*.kind' => ['required', Rule::in(['invoice', 'receipt', 'payment', 'toll_summary'])],
             'items.*.status' => ['required', Rule::in(['issued', 'paid', 'unpaid', 'failed', 'refunded', 'unknown'])],
             'items.*.currency' => ['required', 'string', 'max:10'],
             'items.*.amount' => ['present', 'nullable', 'string', 'regex:/^(?:0|[1-9][0-9]{0,6})(?:\.[0-9]{1,2})?$/'],
@@ -61,11 +64,28 @@ class ReimbursementEvidenceRecognition
         $counts = [];
         $numbers = [];
         $itemsPerPage = $qrHeaders ? array_count_values(array_column($data['items'], 'page')) : [];
+        $summaryRegions = [];
+        foreach ($data['items'] as $item) {
+            if ($item['kind'] === 'toll_summary') {
+                $summaryRegions[$item['page']][] = $item['region'];
+            }
+        }
         foreach ($data['items'] as $item) {
             $page = $item['page'];
             $counts[$page] = ($counts[$page] ?? 0) + 1;
             $amount = $item['amount'];
             $warnings = $item['warnings'];
+            if ($item['kind'] === 'toll_summary') {
+                $item['kind'] = 'receipt';
+                if ($amount === null) {
+                    $warnings[] = '通行费汇总单的交易金额与价税合计未能核对一致，请对照原件确认。';
+                }
+            } elseif (isset($summaryRegions[$page])
+                && (($item['type'] ?? null) === '高速费' || ($item['category'] ?? null) === '高速过路费')
+                && (in_array($item['region'], $summaryRegions[$page], true) || in_array('整页', $summaryRegions[$page], true))) {
+                $amount = null;
+                $warnings[] = '这笔通行费可能已计入同页汇总单，请核对是否为独立凭证。';
+            }
             $parts = explode('.', $amount ?? '0');
             $cents = (int) $parts[0] * 100 + (int) str_pad($parts[1] ?? '', 2, '0');
             if ($item['uncertain'] || $item['currency'] !== 'CNY' || $cents <= 0 || ! in_array($item['status'], match ($item['kind']) {
@@ -139,6 +159,30 @@ class ReimbursementEvidenceRecognition
         return ['items' => $items, 'issues' => $issues];
     }
 
+    /** The summary's passage date is neither an invoice date nor a payment date. */
+    private function tollSummaryFields(array $item): array
+    {
+        $number = $item['number'] ?? null;
+        $amount = $this->tollAmount($item['amount'] ?? null);
+
+        return [
+            ...$item,
+            'type' => '高速费', 'category' => '高速过路费', 'voucher_label' => null, 'lodging_nights' => null,
+            'amount' => $amount === $this->tollAmount($item['total'] ?? null) ? $amount : null,
+            'number' => (is_string($number) || is_int($number)) && preg_match('/^[0-9]{16}$/D', (string) $number) ? (string) $number : null,
+            'date' => null, 'description' => '通行费汇总单'.($item['date'] ? ' '.$item['date'] : ''),
+        ];
+    }
+
+    private function tollAmount(mixed $amount): ?string
+    {
+        if (! is_numeric($amount) || ! preg_match('/^(0|[1-9][0-9]{0,6})(?:\.([0-9]{1,2}))?$/D', (string) $amount, $parts)) {
+            return null;
+        }
+
+        return $parts[1].'.'.str_pad($parts[2] ?? '', 2, '0');
+    }
+
     private function isDateOnlyIssue(string $message): bool
     {
         // Require an explicit invoice/payment date and consume the entire observation.
@@ -156,7 +200,7 @@ class ReimbursementEvidenceRecognition
 
     public function recognize(StoredAttachment $attachment, array $previous = [], bool $batch = false): array
     {
-        [$pages, $done, $selected, $images, $imagePages, $issues, $headers] = $this->workspace->run(function (string $directory) use ($attachment, $previous, $batch): array {
+        [$pages, $done, $selected, $images, $imagePages, $issues, $headers, $summary] = $this->workspace->run(function (string $directory) use ($attachment, $previous, $batch): array {
             $path = $directory.'/source';
             $this->copyVerified($attachment, $path, $batch ? config('reimbursements.max_ai_bytes') : 20 * 1024 * 1024);
             $pages = 1;
@@ -173,6 +217,7 @@ class ReimbursementEvidenceRecognition
             $selected = array_slice(array_values(array_diff(range(1, $pages), $done)), 0, 5);
             $images = [];
             $imagePages = [];
+            $summary = null;
             $issues = $previous['issues'] ?? [];
             foreach ($selected as $page) {
                 try {
@@ -181,6 +226,8 @@ class ReimbursementEvidenceRecognition
                         $prefix = $directory.'/page-'.$page;
                         $this->run(['pdftoppm', '-f', (string) $page, '-l', (string) $page, '-singlefile', '-scale-to', (string) ($batch ? config('reimbursements.render_scale') : 2200), '-jpeg', '-jpegopt', 'quality='.($batch ? config('reimbursements.render_quality') : 85), $path, $prefix]);
                         $image = $prefix.'.jpg';
+                    } elseif (($summary = $this->readTollSummary($path)) !== null) {
+                        continue;
                     }
                     $mime = $attachment->mime_type === 'application/pdf' ? 'image/jpeg' : $attachment->mime_type;
                     if ($attachment->mime_type !== 'application/pdf' && filesize($image) > 12 * 1024 * 1024) {
@@ -199,11 +246,13 @@ class ReimbursementEvidenceRecognition
             $headers = $batch && $pages === 1 && $images && $attachment->mime_type === 'application/pdf'
                 ? [1 => $this->readInvoiceHeader($path, $image)] : [];
 
-            return [$pages, $done, $selected, $images, $imagePages, $issues, $headers];
+            return [$pages, $done, $selected, $images, $imagePages, $issues, $headers, $summary];
         }, $attachment->size);
         $items = $previous['items'] ?? [];
-        if ($images) {
-            $result = $this->visualResult('按附件顺序对应原文件页码：'.implode('、', $imagePages).'。逐页提取所有独立凭证。', $images, $imagePages, $batch, headers: $headers);
+        if ($summary || $images) {
+            $result = $summary
+                ? $this->normalize(['items' => [$summary], 'page_issues' => []], [1])
+                : $this->visualResult('按附件顺序对应原文件页码：'.implode('、', $imagePages).'。逐页提取所有独立凭证。', $images, $imagePages, $batch, headers: $headers);
             foreach ($result['items'] as $item) {
                 $index = collect($items)->search(fn ($old) => $old['id'] === $item['id']);
                 if ($index === false) {
@@ -217,8 +266,26 @@ class ReimbursementEvidenceRecognition
         $done = array_values(array_unique([...$done, ...$selected]));
         $complete = count($done) === $pages;
 
-        return ['tier' => 'vision', 'status' => ! $complete ? 'processing' : ($issues ? 'attention' : 'completed'), 'items' => $items, 'issues' => $issues, 'pages' => $pages, 'done_pages' => $done];
+        return ['tier' => $summary ? 'local' : 'vision', 'status' => ! $complete ? 'processing' : ($issues ? 'attention' : 'completed'), 'items' => $items, 'issues' => $issues, 'pages' => $pages, 'done_pages' => $done];
+    }
 
+    private function readTollSummary(string $path): ?array
+    {
+        try {
+            $output = $this->run(['python3', base_path('scripts/read_toll_summary.py'), $path]);
+        } catch (UnexpectedValueException) {
+            return null;
+        }
+        $fields = json_decode($output, true);
+        if (! isset($fields['number'], $fields['amount'], $fields['date']) || ! array_key_exists('total', $fields)) {
+            return null;
+        }
+
+        return [
+            'page' => 1, 'region' => '整页', 'kind' => 'toll_summary', 'status' => 'issued',
+            'currency' => 'CNY', 'uncertain' => false, 'warnings' => [],
+            'number' => $fields['number'], 'amount' => $fields['amount'], 'total' => $fields['total'], 'date' => $fields['date'],
+        ];
     }
 
     /** @param array<string, StoredAttachment> $attachments Indexed by batch file ID. */

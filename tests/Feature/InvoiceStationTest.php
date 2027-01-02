@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Actions\InvoiceStationService;
+use App\Ai\Agents\ReimbursementEvidenceAgent;
 use App\Exceptions\InvoiceRecognitionBusy;
 use App\Jobs\RecognizeStationInvoice;
 use App\Jobs\RecognizeStationInvoiceGroup;
@@ -16,9 +17,11 @@ use App\Models\ReimbursementWorkflow;
 use App\Models\Role;
 use App\Models\StoredAttachment;
 use App\Models\User;
+use App\Support\InvoiceMemoryWorkspace;
 use App\Support\ReimbursementEvidenceRecognition;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -196,6 +199,34 @@ class InvoiceStationTest extends TestCase
         config(['reimbursements.invoice_station_enabled' => false]);
         $this->actingAs($this->owner)->getJson(self::BASE)->assertStatus(503);
         $this->getJson('/reimbursements/options')->assertJsonPath('invoice_station_enabled', false)->assertJsonPath('station_available', 0);
+    }
+
+    public function test_single_trip_summary_creates_one_local_receipt_linked_to_the_station_original(): void
+    {
+        $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKAAAAABJRU5ErkJggg==');
+        $item = $this->original($png, '出行.png');
+        $this->mock(InvoiceMemoryWorkspace::class)->shouldReceive('run')->once()->andReturnUsing(fn ($callback) => $callback(Storage::disk('local')->path('')));
+        Process::fake(['*read_toll_summary.py*' => Process::result(output: json_encode([
+            'number' => '0123456789012345', 'amount' => '284.49', 'total' => '284.49', 'date' => '2026-11-07',
+        ]))]);
+        ReimbursementEvidenceAgent::fake()->preventStrayPrompts();
+
+        (new RecognizeStationInvoice($item->id))->handle(app(ReimbursementEvidenceRecognition::class), $this->station);
+
+        $this->assertSame('recognized', $item->refresh()->recognition_status);
+        $this->assertSame(28449, $item->amount_cents);
+        $this->assertSame(1, $item->item_count);
+        $this->assertSame('0123456789012345', $item->invoice_number);
+        $this->assertSame('高速过路费', $item->category);
+        $this->assertNull($item->occurred_on);
+        $this->assertStringContainsString('2026-11-07', $item->summary);
+        $rows = $this->draft($item)->payload['items'];
+        $this->assertCount(1, $rows);
+        $this->assertSame('284.49', $rows[0]['amount']);
+        $this->assertSame('receipt', $rows[0]['kind']);
+        $this->assertSame([$item->upload_id], $rows[0]['attachments']);
+        $this->assertSame('1-1', $rows[0]['evidence_source']['candidate_id']);
+        ReimbursementEvidenceAgent::assertNeverPrompted();
     }
 
     public function test_pdf_group_capacity_fallback_continuation_and_lodging_normalization(): void
